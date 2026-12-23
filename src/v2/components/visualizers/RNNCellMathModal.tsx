@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Binary, Sigma, Cpu } from 'lucide-react';
+import { Sparkles, Binary, Sigma, Cpu, MessageSquare } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -18,6 +18,7 @@ interface RNNCellMathModalProps {
   inputVector: number[];
   newHidden: number[];
   failureMode?: string;
+  onAskTutor?: (prompt: string) => void;
 }
 
 export const RNNCellMathModal: React.FC<RNNCellMathModalProps> = ({
@@ -29,6 +30,7 @@ export const RNNCellMathModal: React.FC<RNNCellMathModalProps> = ({
   inputVector,
   newHidden,
   failureMode,
+  onAskTutor,
 }) => {
   // Calculate pre-activation z values (before tanh)
   const zValues = newHidden.map((h) => {
@@ -41,21 +43,41 @@ export const RNNCellMathModal: React.FC<RNNCellMathModalProps> = ({
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-0 gap-0">
         {/* Header */}
         <DialogHeader className="px-6 py-4 pr-12 bg-slate-950/60 border-b border-slate-800 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-              <Cpu className="w-4 h-4" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                <Cpu className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="flex items-center gap-2 flex-wrap">
+                  RNN Cell Internal Math:{' '}
+                  <span className="font-mono text-indigo-400 text-sm">
+                    Step {stepIndex} (token: "{token}")
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  How a recurrent neuron updates its continuous memory vector
+                </DialogDescription>
+              </div>
             </div>
-            <div>
-              <DialogTitle className="flex items-center gap-2 flex-wrap">
-                RNN Cell Internal Math:{' '}
-                <span className="font-mono text-indigo-400 text-sm">
-                  Step {stepIndex} (token: "{token}")
-                </span>
-              </DialogTitle>
-              <DialogDescription>
-                How a recurrent neuron updates its continuous memory vector
-              </DialogDescription>
-            </div>
+            {onAskTutor && (
+              <button
+                type="button"
+                onClick={() => {
+                  const hStr = newHidden.map((v) => v.toFixed(2)).join(', ');
+                  onClose();
+                  onAskTutor(
+                    `Explain this RNN cell update at step t=${stepIndex} for token "${token}" where h_${stepIndex} = [${hStr}]${
+                      failureMode && failureMode !== 'None' ? ` (failureMode: ${failureMode})` : ''
+                    }. How do W_hh * h_{t-1} and W_xh * x_t interact through tanh?`
+                  );
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/35 transition-colors cursor-pointer shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Explain this</span>
+              </button>
+            )}
           </div>
         </DialogHeader>
 

@@ -45,6 +45,8 @@ interface AIChatDrawerProps {
   simulationContext: SimulationContextSnapshot;
   messages: ChatMessage[];
   onMessagesChange: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  pendingPrompt?: string | null;
+  onConsumePendingPrompt?: () => void;
 }
 
 function buildStarterPrompts(ctx: SimulationContextSnapshot): { label: string; prompt: string }[] {
@@ -257,6 +259,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   simulationContext,
   messages,
   onMessagesChange,
+  pendingPrompt,
+  onConsumePendingPrompt,
 }) => {
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
@@ -282,6 +286,17 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       el.scrollTop = el.scrollHeight;
     }
   }, [messages, isStreaming]);
+
+  useEffect(() => {
+    if (!pendingPrompt || isStreaming) return;
+    const promptToSend = pendingPrompt;
+    const timerId = window.setTimeout(() => {
+      onConsumePendingPrompt?.();
+      void sendMessage(promptToSend);
+    }, 0);
+    return () => window.clearTimeout(timerId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPrompt, isStreaming]);
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;

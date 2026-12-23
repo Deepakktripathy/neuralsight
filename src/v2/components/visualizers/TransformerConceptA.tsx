@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, Eye, Layers, Compass, AlertTriangle } from 'lucide-react';
+import { Sparkles, Eye, Layers, Compass, AlertTriangle, MessageSquare } from 'lucide-react';
 import { Mode, FailureMode } from '../../types';
 import { MathFormula } from '../MathFormula';
 
@@ -11,6 +11,7 @@ interface TransformerConceptAProps {
   failureMode?: FailureMode;
   dataSource?: string;
   attentionHeads?: 1 | 2 | 4;
+  onAskTutor?: (prompt: string) => void;
 }
 
 type HeadType = 'syntactic' | 'sentiment' | 'positional' | 'longrange';
@@ -21,7 +22,8 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
   mode,
   step,
   failureMode,
-  attentionHeads = 2
+  attentionHeads = 2,
+  onAskTutor,
 }) => {
   const [activeHead, setActiveHead] = useState<HeadType>('sentiment');
   const [activeTab, setActiveTab] = useState<ActiveTab>('heatmap');
@@ -392,16 +394,32 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
 
           {/* Detailed Mathematical Breakdown Card (5 cols) */}
           <div className="lg:col-span-5 flex flex-col gap-3 bg-slate-950 p-4 rounded-xl border border-slate-800 text-left">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-indigo-400" />
                 <span className="text-xs font-bold text-slate-200">
                   Live Mathematical Breakdown
                 </span>
               </div>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                {mode === 'Train' ? `Train Step ${step}` : 'Inference'}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                  {mode === 'Train' ? `Train Step ${step}` : 'Inference'}
+                </span>
+                {onAskTutor && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAskTutor(
+                        `Explain this attention weight: on head "${activeHead}", Query token "${qToken}" attends ${(activeCellData.weight * 100).toFixed(1)}% to Key token "${kToken}" (failureMode: ${failureMode || 'Healthy'}). Why does this happen and what does ?d_k scaling do here?`
+                      )
+                    }
+                    className="flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-xs font-medium text-indigo-200 transition-colors cursor-pointer"
+                  >
+                    <MessageSquare className="w-3 h-3" />
+                    <span>Explain this</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Natural language explanation */}

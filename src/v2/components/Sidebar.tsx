@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Architecture,
   Mode,
@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ARCHITECTURE_METADATA } from '../lib/architectureConfig';
+import { getDatasetEpochSpec, SUPPORTED_BATCH_BUCKETS } from '../lib/traceConfig';
+import { snapHyperparamsToRecordedTrace } from '../lib/traceStore';
 
 interface SidebarProps {
   className?: string;
@@ -45,7 +47,26 @@ interface SidebarProps {
   setCustomModelFile: (f: File | null) => void;
   onOpenArchHub?: () => void;
   onOpenConfigPage?: () => void;
+  maxRecordedEpochs?: number;
 }
+
+const SNAP_FIELD_LABELS: Partial<Record<keyof Hyperparameters, string>> = {
+  learningRate: 'LR',
+  batchSize: 'batch',
+  optimizer: 'optimizer',
+  lossFunction: 'loss',
+  failureMode: 'fault',
+  layers: 'layers',
+  mlpNeuronsPerLayer: 'neurons',
+  convLayers: 'conv layers',
+  poolingType: 'pooling',
+  stride: 'stride',
+  rnnCellType: 'cell type',
+  rnnUnrollSteps: 'unroll steps',
+  attentionHeads: 'heads',
+  dqnExplorationSchedule: 'exploration',
+  dqnDiscountFactor: 'discount',
+};
 
 interface ScenarioPreset {
   label: string;
@@ -153,13 +174,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setCustomModelFile,
   onOpenArchHub,
   onOpenConfigPage,
+  maxRecordedEpochs,
 }) => {
   const modelInputRef = useRef<HTMLInputElement>(null);
   const [modelDragActive, setModelDragActive] = useState(false);
   const [openSection, setOpenSection] = useState<'data' | 'hyperparams' | 'topology' | 'failure' | null>('hyperparams');
+  const [snapNotice, setSnapNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSnapNotice(null);
+  }, [architecture, dataSource]);
 
   const meta = ARCHITECTURE_METADATA[architecture];
   const scenarioPresets = SCENARIO_PRESETS_BY_ARCH[architecture] || [];
+  const epochSpec = getDatasetEpochSpec(dataSource, architecture);
+  const isCrossEntropyValid =
+    epochSpec.metricSet !== 'regression' && architecture !== 'DQN';
+
+  const applyPatch = (patch: Partial<Hyperparameters>) => {
+    const { next, snapped } = snapHyperparamsToRecordedTrace(architecture, dataSource, hyperparams, patch);
+    if (snapped) {
+      const adjusted = (Object.keys(next) as (keyof Hyperparameters)[])
+        .filter((k) => k !== 'epochs' && !(k in patch) && next[k] !== hyperparams[k])
+        .map((k) => SNAP_FIELD_LABELS[k] ?? k);
+      setSnapNotice(
+        adjusted.length > 0
+          ? `Adjusted ${adjusted.join(', ')} to match recorded run`
+          : 'Adjusted settings to match recorded run'
+      );
+    } else {
+      setSnapNotice(null);
+    }
+    setHyperparams(next);
+  };
 
   const handleModelDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -318,6 +365,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Collapsible Live Tuning Sections for Non-Custom Models */}
       {architecture !== 'Custom Model' && (
         <div className="space-y-2.5 flex-1">
+          {snapNotice && (
+            <div
+              role="status"
+              className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg bg-amber-950/35 border border-amber-500/30 text-[11px] leading-snug text-amber-200/90"
+            >
+              <span>{snapNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSnapNotice(null)}
+                className="text-amber-300/70 hover:text-amber-200 shrink-0 cursor-pointer"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
           {/* 1. Active Setup Summary (Read-Only link back to Stage 2) */}
           <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 overflow-hidden">
             <button
@@ -399,10 +462,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <select
                     value={hyperparams.learningRate}
                     onChange={(e) =>
-                      setHyperparams({
-                        ...hyperparams,
-                        learningRate: parseFloat(e.target.value),
-                      })
+                      applyPatch({ learningRate: parseFloat(e.target.value) })
                     }
                     className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500 font-mono"
                   >
@@ -422,9 +482,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {(['Adam', 'SGD', 'RMSprop'] as Optimizer[]).map((opt) => (
                       <button
                         key={opt}
-                        onClick={() =>
-                          setHyperparams({ ...hyperparams, optimizer: opt })
-                        }
+                        onClick={() => applyPatch({ optimizer: opt })}
                         className={cn(
                           "py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer",
                           hyperparams.optimizer === opt
@@ -446,45 +504,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <select
                     value={hyperparams.lossFunction}
                     onChange={(e) =>
-                      setHyperparams({
-                        ...hyperparams,
-                        lossFunction: e.target.value as LossFunction,
-                      })
+                      applyPatch({ lossFunction: e.target.value as LossFunction })
                     }
                     className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500"
                   >
-                    <option value="Cross-Entropy">Cross-Entropy</option>
+                    {isCrossEntropyValid && (
+                      <option value="Cross-Entropy">Cross-Entropy</option>
+                    )}
                     <option value="MSE">Mean Squared Error</option>
                     <option value="Huber">Huber Loss</option>
                   </select>
                 </div>
 
                 {/* Epochs / Episodes */}
-                <div className="space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-medium text-slate-300 flex items-center">
-                      {architecture === 'DQN' ? 'Episodes' : 'Epochs'}
-                    </label>
-                    <span className="text-[11px] text-indigo-400 font-mono">
-                      {hyperparams.epochs || 100}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="10"
-                    max="500"
-                    step="10"
-                    aria-label={architecture === 'DQN' ? 'Episodes' : 'Epochs'}
-                    value={hyperparams.epochs || 100}
-                    onChange={(e) =>
-                      setHyperparams({
-                        ...hyperparams,
-                        epochs: parseInt(e.target.value, 10),
-                      })
-                    }
-                    className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
-                  />
-                </div>
+                {(() => {
+                  const isTraceTruncated =
+                    maxRecordedEpochs !== undefined && maxRecordedEpochs < epochSpec.max;
+                  const effectiveMax = isTraceTruncated ? maxRecordedEpochs : epochSpec.max;
+                  const effectiveMin = Math.min(epochSpec.min, effectiveMax);
+                  const currentEpochs = Math.min(
+                    effectiveMax,
+                    Math.max(effectiveMin, hyperparams.epochs || epochSpec.defaultEpochs)
+                  );
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <label className="text-[11px] font-medium text-slate-300 flex items-center">
+                          {architecture === 'DQN' ? 'Episodes' : 'Epochs'}
+                        </label>
+                        <span className="text-[11px] text-indigo-400 font-mono">
+                          {currentEpochs}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={effectiveMin}
+                        max={effectiveMax}
+                        step={Math.min(epochSpec.step, Math.max(1, effectiveMax - effectiveMin))}
+                        aria-label={architecture === 'DQN' ? 'Episodes' : 'Epochs'}
+                        value={currentEpochs}
+                        onChange={(e) =>
+                          setHyperparams({
+                            ...hyperparams,
+                            epochs: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
+                      />
+                      {isTraceTruncated && (
+                        <p className="text-[11px] text-amber-300/80 leading-snug">
+                          Recorded run ends at {architecture === 'DQN' ? 'episode' : 'epoch'}{' '}
+                          {maxRecordedEpochs}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Batch Size */}
                 <div className="space-y-1.5">
@@ -496,21 +571,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {hyperparams.batchSize || 32}
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    min="8"
-                    max="256"
-                    step="8"
-                    aria-label="Batch Size"
-                    value={hyperparams.batchSize || 32}
-                    onChange={(e) =>
-                      setHyperparams({
-                        ...hyperparams,
-                        batchSize: parseInt(e.target.value, 10),
-                      })
-                    }
-                    className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
-                  />
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SUPPORTED_BATCH_BUCKETS.map((bs) => (
+                      <button
+                        key={bs}
+                        onClick={() => applyPatch({ batchSize: bs })}
+                        className={cn(
+                          "py-1.5 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer",
+                          (hyperparams.batchSize || 32) === bs
+                            ? "bg-indigo-500/20 border-indigo-500 text-indigo-300 font-semibold"
+                            : "bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-600"
+                        )}
+                      >
+                        {bs}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -551,9 +627,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {([1, 2, 4] as const).map((h) => (
                           <button
                             key={h}
-                            onClick={() =>
-                              setHyperparams({ ...hyperparams, attentionHeads: h })
-                            }
+                            onClick={() => applyPatch({ attentionHeads: h })}
                             className={cn(
                               "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
                               (hyperparams.attentionHeads || 2) === h
@@ -584,8 +658,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <button
                               key={l}
                               onClick={() =>
-                                setHyperparams({
-                                  ...hyperparams,
+                                applyPatch({
                                   convLayers: l,
                                   layers: l + 2,
                                 })
@@ -611,9 +684,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {(['Max', 'Average'] as const).map((p) => (
                             <button
                               key={p}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, poolingType: p })
-                              }
+                              onClick={() => applyPatch({ poolingType: p })}
                               className={cn(
                                 "py-1.5 text-[11px] font-medium rounded-lg border transition-colors text-center cursor-pointer",
                                 (hyperparams.poolingType || 'Max') === p
@@ -640,9 +711,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {([1, 2, 3] as const).map((s) => (
                             <button
                               key={s}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, stride: s })
-                              }
+                              onClick={() => applyPatch({ stride: s })}
                               className={cn(
                                 "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
                                 (hyperparams.stride || 1) === s
@@ -668,9 +737,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {(['Vanilla RNN', 'LSTM', 'GRU'] as const).map((cell) => (
                             <button
                               key={cell}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, rnnCellType: cell })
-                              }
+                              onClick={() => applyPatch({ rnnCellType: cell })}
                               className={cn(
                                 "py-1.5 text-[11px] font-medium rounded-lg border transition-colors text-center cursor-pointer",
                                 (hyperparams.rnnCellType || 'LSTM') === cell
@@ -697,9 +764,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {([3, 5, 8] as const).map((s) => (
                             <button
                               key={s}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, rnnUnrollSteps: s })
-                              }
+                              onClick={() => applyPatch({ rnnUnrollSteps: s })}
                               className={cn(
                                 "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
                                 (hyperparams.rnnUnrollSteps || 5) === s
@@ -727,10 +792,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               <button
                                 key={sched}
                                 onClick={() =>
-                                  setHyperparams({
-                                    ...hyperparams,
-                                    dqnExplorationSchedule: sched,
-                                  })
+                                  applyPatch({ dqnExplorationSchedule: sched })
                                 }
                                 className={cn(
                                   "py-1.5 text-[11px] font-medium rounded-lg border transition-colors text-center truncate px-1 cursor-pointer",
@@ -761,10 +823,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <button
                               key={gamma}
                               onClick={() =>
-                                setHyperparams({
-                                  ...hyperparams,
-                                  dqnDiscountFactor: gamma,
-                                })
+                                applyPatch({ dqnDiscountFactor: gamma })
                               }
                               className={cn(
                                 "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
@@ -796,9 +855,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {([1, 2, 3] as const).map((l) => (
                             <button
                               key={l}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, layers: l + 2 })
-                              }
+                              onClick={() => applyPatch({ layers: l + 2 })}
                               className={cn(
                                 "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
                                 Math.max(1, (hyperparams.layers || 4) - 2) === l
@@ -825,9 +882,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {([4, 8, 16] as const).map((n) => (
                             <button
                               key={n}
-                              onClick={() =>
-                                setHyperparams({ ...hyperparams, mlpNeuronsPerLayer: n })
-                              }
+                              onClick={() => applyPatch({ mlpNeuronsPerLayer: n })}
                               className={cn(
                                 "py-1.5 text-[11px] font-mono rounded-lg border transition-colors text-center cursor-pointer",
                                 (hyperparams.mlpNeuronsPerLayer || 8) === n
@@ -880,7 +935,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {hyperparams.failureMode && hyperparams.failureMode !== 'None' && (
                     <button
                       onClick={() => {
-                        setHyperparams({ ...hyperparams, failureMode: 'None' });
+                        applyPatch({ failureMode: 'None' });
                         resetSimulation();
                       }}
                       className="text-[11px] font-medium text-rose-300 hover:text-rose-200 underline underline-offset-2 shrink-0 cursor-pointer"
@@ -908,7 +963,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           key={preset.label}
                           onClick={() => {
                             if (isActive && isFailurePreset) {
-                              setHyperparams({ ...hyperparams, failureMode: 'None' });
+                              applyPatch({ failureMode: 'None' });
                               resetSimulation();
                             } else {
                               onRunScenario(preset.patch, true);

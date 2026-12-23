@@ -3,7 +3,8 @@ import { motion } from 'motion/react';
 import { Hyperparameters, Mode, UseCase, DataSource } from '../../types';
 import { LayerTooltip } from '../LayerTooltip';
 import { GANSampleRenderer } from './GANSampleRenderer';
-import { Shuffle, Sliders, Eye, Grid3X3, Sparkles, Scale } from 'lucide-react';
+import type { MetricPoint } from '../MetricsChart';
+import { Shuffle, Sliders, Eye, Grid3X3, Sparkles, Scale, MessageSquare } from 'lucide-react';
 
 interface GANVisualizerProps {
   hyperparams: Hyperparameters;
@@ -11,7 +12,15 @@ interface GANVisualizerProps {
   mode: Mode;
   useCase?: UseCase;
   dataSource?: DataSource;
+  latestMetrics?: MetricPoint;
+  onAskTutor?: (prompt: string) => void;
 }
+
+const formatGanLoss = (v: number): string => {
+  if (!Number.isFinite(v)) return 'NaN';
+  if (Math.abs(v) >= 1000) return v.toExponential(2);
+  return v.toFixed(3);
+};
 
 // Deterministic pseudo-random helper
 const seededRandom = (seed: number) => {
@@ -24,9 +33,9 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
   step,
   mode,
   dataSource = 'Celebrity Faces (CelebA)',
+  latestMetrics,
+  onAskTutor,
 }) => {
-  const isModeCollapse = mode === 'Train' && hyperparams.failureMode === 'Mode Collapse';
-  const isDiscOverpowered = mode === 'Train' && hyperparams.failureMode === 'Discriminator Overpowering';
 
   // Interactive state for Latent Walk & View Mode
   const [interactiveLatent, setInteractiveLatent] = useState<number[]>([0.2, -0.5, 0.8, -0.1, 0.4, -0.3, 0.6, -0.7]);
@@ -59,52 +68,48 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
     setInteractiveLatent(Array.from({ length: 8 }).map(() => Number((Math.random() * 2 - 1).toFixed(2))));
   };
 
-  // Adversarial game dynamics calculations
+  // Adversarial game dynamics derived from recorded trace metrics
   const gameStats = useMemo(() => {
-    if (isDiscOverpowered) {
+    if (mode === 'Train' && latestMetrics) {
+      const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+      const probFake = clamp01(
+        typeof latestMetrics.accuracy === 'number' && Number.isFinite(latestMetrics.accuracy)
+          ? latestMetrics.accuracy
+          : 0.5
+      );
+      const probReal = clamp01(
+        typeof latestMetrics.valAccuracy === 'number' && Number.isFinite(latestMetrics.valAccuracy)
+          ? latestMetrics.valAccuracy
+          : 0.5
+      );
+      const lossG = Number.isFinite(latestMetrics.loss) ? latestMetrics.loss : 0.693;
+      const lossD =
+        typeof latestMetrics.valLoss === 'number' && Number.isFinite(latestMetrics.valLoss)
+          ? latestMetrics.valLoss
+          : 0.693;
+      const equilibriumBalance = Math.max(5, Math.min(95, Math.round(50 + (probReal - probFake) * 50)));
+
       return {
-        probReal: 0.998,
-        probFake: 0.002,
-        lossG: 6.21,
-        lossD: 0.005,
-        equilibriumBalance: 98, // D dominates completely
-        diversityScore: 12.4,
-        gradientGNorm: 0.001,
+        probReal,
+        probFake,
+        lossG,
+        lossD,
+        equilibriumBalance,
+        diversityScore: Math.round(25 + Math.abs(probReal - probFake) * 70),
+        gradientGNorm: Number(Math.min(1, Math.abs(lossG) / 4 + Math.abs(probReal - probFake) * 0.5).toFixed(3)),
       };
     }
-
-    if (isModeCollapse) {
-      return {
-        probReal: 0.72,
-        probFake: 0.68,
-        lossG: 0.38,
-        lossD: 0.82,
-        equilibriumBalance: 42,
-        diversityScore: 2.1, // Collapsed
-        gradientGNorm: 0.04,
-      };
-    }
-
-    // Normal training progression toward Nash equilibrium (D(x) -> 0.5, D(G(z)) -> 0.5)
-    const progress = Math.min(1.0, step / 30);
-    const probReal = Math.max(0.5, 0.95 - progress * 0.42 + (Math.sin(step * 0.7) * 0.03));
-    const probFake = Math.min(0.5, 0.05 + progress * 0.44 + (Math.cos(step * 0.7) * 0.03));
-    const lossG = Number((-Math.log(Math.max(0.001, probFake))).toFixed(3));
-    const lossD = Number((-Math.log(Math.max(0.001, probReal)) - Math.log(Math.max(0.001, 1 - probFake))).toFixed(3));
-    const equilibriumBalance = Math.round(50 + (probReal - probFake - 0.45) * 60);
-    const diversityScore = Math.min(96, Math.round(85 + Math.sin(step) * 5));
-    const gradientGNorm = Number((0.45 - progress * 0.2 + (Math.sin(step * 0.5) * 0.05)).toFixed(3));
 
     return {
-      probReal,
-      probFake,
-      lossG,
-      lossD,
-      equilibriumBalance: Math.max(10, Math.min(90, equilibriumBalance)),
-      diversityScore,
-      gradientGNorm,
+      probReal: 0.5,
+      probFake: 0.5,
+      lossG: 0.693,
+      lossD: 0.693,
+      equilibriumBalance: 50,
+      diversityScore: 85,
+      gradientGNorm: 0.25,
     };
-  }, [step, isDiscOverpowered, isModeCollapse]);
+  }, [mode, latestMetrics]);
 
   // Which training phase is happening at this step (4-phase cycle)
   const trainingCyclePhase = step % 2 === 0 ? 'D_STEP' : 'G_STEP';
@@ -164,6 +169,21 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
               <Shuffle className="w-3.5 h-3.5" /> Randomize Seed
             </button>
           )}
+
+          {onAskTutor && (
+            <button
+              type="button"
+              onClick={() =>
+                onAskTutor(
+                  `Explain this GAN training state at step ${step}: Generator loss L_G = ${formatGanLoss(gameStats.lossG)}, Discriminator loss L_D = ${formatGanLoss(gameStats.lossD)}, D(x_real) = ${(gameStats.probReal * 100).toFixed(1)}%, D(G(z)_fake) = ${(gameStats.probFake * 100).toFixed(1)}%, and failureMode = "${hyperparams.failureMode}". What should move toward Nash equilibrium (50/50)?`
+                )
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-xs font-medium text-indigo-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Explain this</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -189,10 +209,18 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
                 label="Generator"
                 description="Learns a mapping from a low-dimensional continuous latent distribution z ~ N(0, I) to high-dimensional realistic data samples using Transposed Convolutions."
                 position="right"
+                onAskTutor={
+                  onAskTutor
+                    ? () =>
+                        onAskTutor(
+                          `Explain the GAN Generator G(z) architecture (Latent z -> ConvT -> RGB) at step ${step} where L_G = ${formatGanLoss(gameStats.lossG)} and failureMode = "${hyperparams.failureMode}".`
+                        )
+                    : undefined
+                }
               />
             </div>
             <div className="text-[11px] font-mono text-slate-400">
-              Loss L_G: <span className="text-indigo-400 font-bold">{gameStats.lossG.toFixed(3)}</span>
+              Loss L_G: <span className="text-indigo-400 font-bold">{formatGanLoss(gameStats.lossG)}</span>
             </div>
           </div>
 
@@ -347,10 +375,18 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
                 label="Discriminator"
                 description="Acts as a classifier that inspects input images (both ground truth real samples and generated fakes) and outputs the scalar probability P(Real)."
                 position="left"
+                onAskTutor={
+                  onAskTutor
+                    ? () =>
+                        onAskTutor(
+                          `Explain the GAN Discriminator D(x) at step ${step}: D(x_real) = ${(gameStats.probReal * 100).toFixed(1)}%, D(G(z)_fake) = ${(gameStats.probFake * 100).toFixed(1)}%, L_D = ${formatGanLoss(gameStats.lossD)}.`
+                        )
+                    : undefined
+                }
               />
             </div>
             <div className="text-[11px] font-mono text-slate-400">
-              Loss L_D: <span className="text-emerald-400 font-bold">{gameStats.lossD.toFixed(3)}</span>
+              Loss L_D: <span className="text-emerald-400 font-bold">{formatGanLoss(gameStats.lossD)}</span>
             </div>
           </div>
 
@@ -512,11 +548,11 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-400 pt-0.5 px-1 gap-1">
-            <span className="text-indigo-400/90">L_G = -log(D(G(z))): {gameStats.lossG.toFixed(3)}</span>
+            <span className="text-indigo-400/90">L_G = -log(D(G(z))): {formatGanLoss(gameStats.lossG)}</span>
             <span className="px-2 py-0.5 bg-slate-800/90 border border-slate-700 rounded text-slate-300 font-medium">
               Current Game Balance: {gameStats.equilibriumBalance > 60 ? 'Discriminator Winning' : gameStats.equilibriumBalance < 40 ? 'Generator Winning' : 'Near Nash Equilibrium'}
             </span>
-            <span className="text-emerald-400/90">L_D = -log(D(x)) - log(1 - D(G(z))): {gameStats.lossD.toFixed(3)}</span>
+            <span className="text-emerald-400/90">L_D = -log(D(x)) - log(1 - D(G(z))): {formatGanLoss(gameStats.lossD)}</span>
           </div>
         </div>
       </div>

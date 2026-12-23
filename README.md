@@ -31,9 +31,9 @@ An interactive, browser-native deep learning simulator and visual mental-model s
 **NeuralSight** bridges the gap between abstract deep learning equations and opaque framework calls like `loss.backward()`:
 
 * **Interactive Architecture Microscopes:** Inspect forward activations, 2D sliding kernels, multi-head self-attention matrices, Q-value gridworlds, recurrent unrolling, and dense MLP graphs in real time.
-* **Live Hyperparameter & Topology Tuning:** Adjust learning rates, optimizers, loss functions, layer depths, strides, attention heads, recurrent cell types, and RL discount factors while watching the canvas adapt immediately.
-* **Failure Mode Preset Toggles:** Trigger textbook pathologies (Exploding/Vanishing Gradients, Overfitting, Mode Collapse, Discriminator Overpowering, Attention Collapse, Poor Exploration) via one-click auto-play preset toggles.
-* **Embedded AI Tutor:** Ask any ML/DL/math question—or troubleshoot your active training curve—inside a streaming side drawer grounded in your live simulation state.
+* **Real Recorded Training Traces (P0–P8):** Metrics and per-layer weight/gradient norms (`‖W‖` / `‖∇‖`) play back from 771 validated training runs lazy-loaded from `public/traces/` with automatic control snapping so hyperparameter changes always stay on real runs.
+* **Failure Mode Preset Toggles:** Trigger textbook pathologies (Exploding/Vanishing Gradients, Overfitting, Mode Collapse, Discriminator Overpowering, Attention Collapse, Poor Exploration) via one-click auto-play preset toggles backed by real failure-mode runs.
+* **Embedded AI Tutor:** Ask any ML/DL/math question—or troubleshoot your active training curve—inside a streaming side drawer grounded in your live run state.
 
 ---
 
@@ -42,7 +42,7 @@ An interactive, browser-native deep learning simulator and visual mental-model s
 | What It **IS** | What It **IS NOT** |
 | :--- | :--- |
 | ✅ **An interactive visual mental model** for building intuition on neural network dynamics. | ❌ **A distributed training cluster** for fitting multi-billion-parameter production models. |
-| ✅ **A live step-by-step simulator** showing forward passes, loss behavior, and backpropagation flow. | ❌ **A static slideshow** of pre-recorded animations. |
+| ✅ **A recorded-trace playback sandbox** showing real loss, accuracy/R²/reward, and per-layer weight & gradient norms across 771 runs. | ❌ **A live GPU trainer** running backward passes in your browser. |
 | ✅ **A failure-mode diagnostic sandbox** for testing Mode Collapse, Vanishing/Exploding Gradients, and Overfitting. | ❌ **A replacement benchmark** for PyTorch, TensorFlow, or TensorRT runtime profiling. |
 | ✅ **A guided learning environment** combining visual canvases, KaTeX math docs, spotlight tours, and an AI Tutor. | ❌ **A pure toy UI**—visualizations reflect authentic mathematical properties and tensor shapes. |
 
@@ -127,14 +127,14 @@ NeuralSight guides learners through a structured three-stage progression (access
    * **Learning Rate:** `0.1`, `0.01`, `0.001`, `0.0001`
    * **Optimizer:** `Adam`, `SGD`, `RMSprop`
    * **Loss Function:** `Cross-Entropy`, `MSE`, `Huber`
-   * **Epochs / Episodes (`10–500`)** & **Batch Size (`8–256`)**
+   * **Batch Size:** `32`, `64`, `128` (controls automatically snap to the nearest recorded trace when needed; invalid losses like `Cross-Entropy` on regression datasets or DQN are hidden)
 4. **Model Topology (Dynamic per Architecture):** Adjusts structural knobs specific to the active model (ignored for GAN and Custom Model).
-5. **Inject Failure Mode:** Architecture-specific one-click preset toggles (e.g., *Overfitting curve*, *Vanishing gradients*, *Exploding LR (0.1)*, *Mode collapse*, *Attention collapse*, or healthy comparison baselines) that apply a curated hyperparameter patch, reset to step `0`, and auto-play immediately—click an active fault preset again (or **Clear**) to return to normal training.
+5. **Inject Failure Mode:** Architecture-specific one-click preset toggles (e.g., *Overfitting curve*, *Vanishing gradients*, *Exploding LR (0.1)*, *Mode collapse*, *Attention collapse*, or healthy comparison baselines) that apply a curated hyperparameter patch backed by a recorded P7 run, reset to step `0`, and auto-play immediately—click an active fault preset again (or **Clear**) to return to normal training.
 
 ### Execution & Telemetry Dashboard (`MetricsHUD`) & Playback
-* **Collapsed Telemetry Bar:** Floating summary bar above the playback dock showing live Epoch/Phase status, active failure warning icon, latest metrics (`Loss` / `Acc` or GAN `L_G` / `L_D` / `D(G)`) with **green/rose directional trend arrows**, and an **Expand** button.
-* **Expanded Dashboard:** Reveals dual **Recharts** trend charts (Loss & Validation Loss vs. Accuracy / Adversarial Scores), overfitting/memorization alert banners, and a bottom **Collapse** bar positioned right above the playback controls.
-* **Playback Controls:** Play/Pause, Step Backward, Step Forward, Reset, and simulation speed (`0.25×` to `4×`).
+* **Collapsed Telemetry Bar:** Floating summary bar above the playback dock showing live Epoch/Phase status, active failure warning icon, latest metrics (`Loss` / `Acc` or `R²`, `PPL` on language modeling, `TD` / `Rew` / `ε` on DQN, or GAN `L_G` / `L_D` / `D(G)`) with **green/rose directional trend arrows**, scientific notation for tiny/huge values, and an **Expand** button.
+* **Expanded Dashboard:** Reveals custom SVG trend charts (with automatic dual-axis scaling for RL, large losses, and diverging runs), overfitting/memorization alert banners, and a bottom **Collapse** bar positioned right above the playback controls.
+* **Playback Controls & Epoch Scrubber:** Play/Pause, Step Backward, Step Forward, Reset, continuous speed slider, and a clickable/draggable top-edge progress scrubber (with hover `Epoch X / Y` / `Episode X / Y` preview and keyboard arrow/`Home`/`End` seeking).
 
 ---
 
@@ -210,8 +210,9 @@ Click **`Code`** in the Studio header to generate runnable Python training scrip
    ```
    Open `http://localhost:3000` in your browser.
 
-4. **Evaluate the AI Tutor router (offline, zero API calls):**
+4. **Verify recorded traces and evaluate the AI Tutor router:**
    ```bash
+   npx tsx scripts/test-traces.ts
    npm run eval:router
    ```
 
@@ -233,7 +234,7 @@ Click **`Code`** in the Studio header to generate runnable Python training scrip
 * **Frontend:** [React 19](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/) + [Vite 6](https://vitejs.dev/)
 * **Backend & Streaming:** [Express 5](https://expressjs.com/) + [tsx](https://tsx.is/) + [`@google/genai`](https://www.npmjs.com/package/@google/genai)
 * **Styling & UI Primitives:** [Tailwind CSS v4](https://tailwindcss.com/) + [Radix UI](https://www.radix-ui.com/) + [Lucide React](https://lucide.dev/) + [Motion](https://motion.dev/)
-* **Visualization & Math:** [Recharts](https://recharts.org/) + [React Flow](https://reactflow.dev/) + [Dagre](https://github.com/dagrejs/dagre) + [KaTeX](https://katex.org/) + [`onnx-proto`](https://www.npmjs.com/package/onnx-proto)
+* **Visualization & Math:** Custom SVG `MetricsChart` + [React Flow](https://reactflow.dev/) + [Dagre](https://github.com/dagrejs/dagre) + [KaTeX](https://katex.org/) + [`onnx-proto`](https://www.npmjs.com/package/onnx-proto)
 
 ---
 

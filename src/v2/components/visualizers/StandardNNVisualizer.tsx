@@ -3,7 +3,8 @@ import { motion } from 'motion/react';
 import { Hyperparameters, Mode, UseCase, DataSource } from '../../types';
 import { LayerTooltip } from '../LayerTooltip';
 import { getArchitectureTooltip } from '../../utils/tooltips';
-import { X, Minimize2, Maximize2 } from 'lucide-react';
+import { X, Minimize2, Maximize2, MessageSquare } from 'lucide-react';
+import type { TraceLayerStat } from '../../lib/traceConfig';
 
 interface StandardNNVisualizerProps {
   hyperparams: Hyperparameters;
@@ -11,9 +12,19 @@ interface StandardNNVisualizerProps {
   mode: Mode;
   useCase: UseCase;
   dataSource: DataSource;
+  layerStats?: TraceLayerStat[];
+  onAskTutor?: (prompt: string) => void;
 }
 
-export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hyperparams, step, mode, useCase, dataSource }) => {
+export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({
+  hyperparams,
+  step,
+  mode,
+  useCase,
+  dataSource,
+  layerStats,
+  onAskTutor,
+}) => {
   const [inspectedNode, setInspectedNode] = useState<{lIdx: number, nIdx: number, act: number, bias: number} | null>(null);
   const [isDecisionSpaceMinimized, setIsDecisionSpaceMinimized] = useState(false);
   const numHiddenLayers = Math.max(1, hyperparams.layers - 2);
@@ -36,6 +47,12 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
     return l;
   }, [numHiddenLayers, neuronsPerLayer, useCase, dataSource]);
 
+  const getLayerStatForIndex = (lIdx: number): TraceLayerStat | undefined => {
+    if (!layerStats || layerStats.length === 0 || lIdx === 0) return undefined;
+    if (lIdx === layers.length - 1) return layerStats[layerStats.length - 1];
+    return layerStats[Math.min(layerStats.length - 1, lIdx - 1)];
+  };
+
   const dataPoints = useMemo(() => Array.from({ length: 20 }).map((_, i) => {
     const isClassA = i < 10;
     const pseudoRandom = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1);
@@ -48,10 +65,23 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
 
   const layerActivations = useMemo(() => {
     return layers.map((layer, lIdx) => {
+      const stat = lIdx > 0 && layerStats && layerStats.length > 0
+        ? (lIdx === layers.length - 1
+            ? layerStats[layerStats.length - 1]
+            : layerStats[Math.min(layerStats.length - 1, lIdx - 1)])
+        : undefined;
+
       return Array.from({ length: layer.size }, (_, nIdx) => {
         let act = 0;
         if (mode === 'Train') {
-          act = Math.sin((step * 0.3) + lIdx * 2 + nIdx) * 0.5 + 0.5;
+          if (stat) {
+            const normGain = Math.min(0.65, 0.2 + stat.std * 0.6 + stat.norm * 0.04);
+            const nodePhase = Math.sin((step * 0.25) + lIdx * 1.7 + nIdx * 1.1) * 0.5 + 0.5;
+            const meanShift = Math.tanh(stat.mean * 2 + (nIdx - layer.size / 2) * 0.15) * 0.15;
+            act = Math.max(0.08, Math.min(0.98, normGain * (0.65 + 0.35 * nodePhase) + meanShift));
+          } else {
+            act = Math.sin((step * 0.3) + lIdx * 2 + nIdx) * 0.5 + 0.5;
+          }
         } else {
           const cycle = step % (layers.length * 15 + 20);
           const distance = Math.abs(cycle - lIdx * 15);
@@ -69,7 +99,7 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
         return act;
       });
     });
-  }, [layers, step, mode, hyperparams.failureMode]);
+  }, [layers, step, mode, hyperparams.failureMode, layerStats]);
 
   const getNodeCenterY = (layerSize: number, nodeIdx: number) => {
     const halfTotalHeight = layerSize * 24 - 8;
@@ -206,30 +236,49 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
           })}
         </svg>
 
-        {/* Live Probes for Sandbox Diagnostics */}
-        {hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train' && (
-          <div className="absolute bottom-2 left-2 right-2 flex justify-between pointer-events-none z-10">
-            <div className="bg-slate-900/90 border border-rose-500/50 rounded-lg p-2 shadow-lg">
-              <span className="text-[11px] font-bold text-rose-400 font-mono block mb-1">LAYER 1 GRADIENT</span>
-              <span className="text-xs text-slate-200 font-mono">{(0.00000001 + Math.random() * 0.00000001).toExponential(2)}</span>
+        {/* Live Probes for Sandbox Diagnostics (from recorded layerStats) */}
+        {hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train' && layerStats && layerStats.length > 0 && (() => {
+          const first = layerStats[0];
+          const last = layerStats[layerStats.length - 1];
+          const fmt = (v?: number) => {
+            if (v === undefined || !Number.isFinite(v)) return '?';
+            if (v === 0) return '0';
+            const abs = Math.abs(v);
+            return abs < 1e-3 || abs >= 1e3 ? v.toExponential(2) : v.toFixed(4);
+          };
+          return (
+            <div className="absolute bottom-2 left-2 right-2 flex justify-between pointer-events-none z-10">
+              <div className="bg-slate-900/90 border border-rose-500/50 rounded-lg p-2 shadow-lg">
+                <span className="text-xs font-bold text-rose-400 font-mono block mb-1">{first.name.toUpperCase()} GRADIENT</span>
+                <span className="text-xs text-slate-200 font-mono tabular-nums">{step > 0 ? fmt(first.gradNorm) : '?'}</span>
+              </div>
+              <div className="bg-slate-900/90 border border-emerald-500/50 rounded-lg p-2 shadow-lg">
+                <span className="text-xs font-bold text-emerald-400 font-mono block mb-1">{last.name.toUpperCase()} GRADIENT</span>
+                <span className="text-xs text-slate-200 font-mono tabular-nums">{step > 0 ? fmt(last.gradNorm) : '?'}</span>
+              </div>
             </div>
-            <div className="bg-slate-900/90 border border-emerald-500/50 rounded-lg p-2 shadow-lg">
-              <span className="text-[11px] font-bold text-emerald-400 font-mono block mb-1">LAST LAYER GRADIENT</span>
-              <span className="text-xs text-slate-200 font-mono">{(1.24 + Math.sin(step) * 0.1).toFixed(4)}</span>
-            </div>
-          </div>
-        )}
+          );
+        })()}
         
-        {hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train' && (
-          <div className="absolute bottom-2 right-2 pointer-events-none z-10">
-            <div className="bg-slate-900/90 border border-rose-500/50 rounded-lg p-2 shadow-lg">
-              <span className="text-[11px] font-bold text-rose-400 font-mono block mb-1">WEIGHT (NODE 1)</span>
-              <span className="text-xs text-slate-200 font-mono">
-                {step < 5 ? (0.5 * step).toFixed(2) : step < 10 ? (Math.pow(2, step-5)).toFixed(1) : step < 15 ? (Math.pow(10, step-8)).toFixed(0) : "NaN"}
-              </span>
+        {hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train' && layerStats && layerStats.length > 0 && (() => {
+          const first = layerStats[0];
+          const fmt = (v?: number) => {
+            if (v === undefined || !Number.isFinite(v)) return step > 0 ? 'NaN' : '?';
+            if (v === 0) return '0';
+            const abs = Math.abs(v);
+            return abs < 1e-3 || abs >= 1e3 ? v.toExponential(2) : v.toFixed(3);
+          };
+          return (
+            <div className="absolute bottom-2 right-2 pointer-events-none z-10">
+              <div className="bg-slate-900/90 border border-rose-500/50 rounded-lg p-2 shadow-lg">
+                <span className="text-xs font-bold text-rose-400 font-mono block mb-1">{first.name.toUpperCase()} ?W? / ???</span>
+                <span className="text-xs text-slate-200 font-mono tabular-nums">
+                  {fmt(first.norm)} / {step > 0 ? fmt(first.gradNorm) : '?'}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Layers & Neurons */}
         {layers.map((layer, lIdx) => (
@@ -245,10 +294,18 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
               <div id="tour-layer-gap" className="absolute top-1/4 bottom-1/4 w-[150px] -right-[150px] pointer-events-none" />
             )}
             <div className="absolute -top-8 left-1/2 -translate-x-1/2">
-              <LayerTooltip 
+              <LayerTooltip
                 label={layer.label}
                 description={getArchitectureTooltip('StandardNN', layer.label)}
                 position={lIdx === 0 ? 'left' : lIdx === layers.length - 1 ? 'right' : 'center'}
+                onAskTutor={
+                  onAskTutor
+                    ? () =>
+                        onAskTutor(
+                          `Explain the "${layer.label}" layer (${layer.size} neurons) in this Standard NN at step ${step} (mode: ${mode}, failureMode: "${hyperparams.failureMode}"). What computation happens here?`
+                        )
+                    : undefined
+                }
               />
             </div>
             
@@ -380,9 +437,45 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({ hype
                   <span className="text-slate-400 text-[11px]">Output (a)</span>
                   <span className="text-emerald-400 font-semibold">{Number.isNaN(inspectedNode.act) ? 'NaN' : inspectedNode.act.toFixed(4)}</span>
                 </div>
+                {(() => {
+                  const stat = getLayerStatForIndex(inspectedNode.lIdx);
+                  if (!stat) return null;
+                  return (
+                    <>
+                      <div className="bg-slate-950 rounded border border-slate-800 p-2 flex flex-col gap-1">
+                        <span className="text-slate-400 text-xs">Layer ?W?</span>
+                        <span className="text-indigo-300 font-semibold">{stat.norm.toFixed(3)}</span>
+                      </div>
+                      <div className="bg-slate-950 rounded border border-slate-800 p-2 flex flex-col gap-1">
+                        <span className="text-slate-400 text-xs">Grad ??W?</span>
+                        <span className="text-rose-300 font-semibold">
+                          {stat.gradNorm !== undefined
+                            ? stat.gradNorm !== 0 && (Math.abs(stat.gradNorm) < 1e-3 || Math.abs(stat.gradNorm) >= 1e3)
+                              ? stat.gradNorm.toExponential(1)
+                              : stat.gradNorm.toFixed(4)
+                            : '?'}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
             
+            {onAskTutor && (
+              <button
+                onClick={() =>
+                  onAskTutor(
+                    `Explain Neuron ${inspectedNode.nIdx + 1} in Layer ${inspectedNode.lIdx + 1} (${layers[inspectedNode.lIdx]?.label}). Its current activation is ${Number.isNaN(inspectedNode.act) ? 'NaN' : inspectedNode.act.toFixed(4)} and bias is ${inspectedNode.bias.toFixed(4)}.`
+                  )
+                }
+                className="w-full py-1.5 px-3 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Explain this neuron</span>
+              </button>
+            )}
+
             <div className="pt-2 border-t border-slate-800">
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 This neuron takes inputs from the previous layer, multiplies them by weights, adds a bias, and passes the result through an activation function to determine its output.

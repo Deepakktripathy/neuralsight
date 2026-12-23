@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calculator, Target, Zap } from 'lucide-react';
+import { Calculator, Target, Zap, MessageSquare } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,7 @@ interface DQNMathModalProps {
   gamma?: number;
   alpha?: number;
   failureMode?: string;
+  onAskTutor?: (prompt: string) => void;
 }
 
 export const DQNMathModal: React.FC<DQNMathModalProps> = ({
@@ -33,6 +34,8 @@ export const DQNMathModal: React.FC<DQNMathModalProps> = ({
   qValues,
   nextMaxQ,
   gamma = 0.95,
+  failureMode,
+  onAskTutor,
 }) => {
   const currentQ = qValues.find((q) => q.action === actionDesc)?.value ?? 0.5;
   const discountedFuture = gamma * nextMaxQ;
@@ -45,21 +48,40 @@ export const DQNMathModal: React.FC<DQNMathModalProps> = ({
       <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-0 gap-0">
         {/* Header */}
         <DialogHeader className="px-6 py-4 pr-12 bg-slate-950/70 border-b border-slate-800 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-              <Calculator className="w-5 h-5" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                <Calculator className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="flex items-center gap-2 flex-wrap">
+                  Bellman Optimality & Temporal Difference (TD) Math
+                  <span className="text-xs font-mono px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-normal">
+                    DQN Core Equation
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  Step-by-step algebraic evaluation of current transition (s, a, r, s')
+                </DialogDescription>
+              </div>
             </div>
-            <div>
-              <DialogTitle className="flex items-center gap-2 flex-wrap">
-                Bellman Optimality & Temporal Difference (TD) Math
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-normal">
-                  DQN Core Equation
-                </span>
-              </DialogTitle>
-              <DialogDescription>
-                Step-by-step algebraic evaluation of current transition (s, a, r, s')
-              </DialogDescription>
-            </div>
+            {onAskTutor && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onAskTutor(
+                    `Explain this Bellman TD update: state=${stateDesc}, action="${actionDesc}", reward=${reward.toFixed(2)}, gamma=${gamma}, Q(s,a)=${currentQ.toFixed(3)}, target y=${targetY.toFixed(3)}, TD error ?=${tdError.toFixed(3)}${
+                      failureMode && failureMode !== 'None' ? `, failureMode="${failureMode}"` : ''
+                    }. Why does Q move in this direction?`
+                  );
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/35 transition-colors cursor-pointer shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Explain this</span>
+              </button>
+            )}
           </div>
         </DialogHeader>
 

@@ -13,9 +13,10 @@ interface LayerTooltipProps {
   description: string;
   position?: 'left' | 'center' | 'right';
   align?: 'top' | 'bottom';
+  onAskTutor?: () => void;
 }
 
-export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description }) => {
+export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description, onAskTutor }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [hoverCoords, setHoverCoords] = useState<{ top: number; left: number; placement: 'top' | 'bottom' }>({
@@ -29,7 +30,7 @@ export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description }
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const tooltipWidth = 260;
-    const tooltipHeight = 90;
+    const tooltipHeight = 100;
     const padding = 12;
 
     let left = rect.left + rect.width / 2 - tooltipWidth / 2;
@@ -57,6 +58,17 @@ export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description }
 
   const handleMouseLeave = () => {
     setIsHovered(false);
+  };
+
+  const handleClick = () => {
+    if (onAskTutor) {
+      setIsHovered(false);
+      onAskTutor();
+      return;
+    }
+    if (description) {
+      setIsFocused(true);
+    }
   };
 
   useEffect(() => {
@@ -92,6 +104,11 @@ export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description }
             <p className="text-xs text-slate-300 leading-relaxed m-0 whitespace-normal break-words">
               {description}
             </p>
+            {onAskTutor && (
+              <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-xs font-mono text-indigo-300">
+                Click to ask AI Tutor
+              </div>
+            )}
           </div>,
           document.body
         )
@@ -102,11 +119,13 @@ export const LayerTooltip: React.FC<LayerTooltipProps> = ({ label, description }
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => description && setIsFocused(true)}
+        onClick={handleClick}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
-        className="relative flex items-center justify-center gap-1.5 cursor-pointer transition-colors bg-transparent border-none p-0 m-0 font-inherit"
-        aria-label={`Inspect ${label} details`}
+        className={`relative flex items-center justify-center gap-1.5 transition-colors bg-transparent border-none p-0 m-0 font-inherit ${
+          onAskTutor ? 'cursor-pointer' : 'cursor-default'
+        }`}
+        aria-label={onAskTutor ? `Ask AI Tutor about ${label}` : `Inspect ${label} details`}
       >
         <span className="text-[11px] text-slate-400 hover:text-slate-200 whitespace-nowrap transition-colors">
           {label}

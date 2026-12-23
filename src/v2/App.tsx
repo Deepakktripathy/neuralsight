@@ -28,6 +28,21 @@ import { ModelConfigurationPage } from './components/ModelConfigurationPage';
 import { ARCHITECTURE_METADATA } from './lib/architectureConfig';
 import type { ChatMessage, SimulationContextSnapshot } from './components/AIChatDrawer';
 import {
+  clampEpochsForDataset,
+  getDatasetEpochSpec,
+  RuntimeTrace,
+  TICKS_PER_EPOCH,
+} from './lib/traceConfig';
+import {
+  buildTraceSeriesUpToStep,
+  getCachedTrace,
+  interpolateLayerStats,
+  interpolateTracePoint,
+  loadTraceByEntry,
+  resolveTraceEntry,
+  snapHyperparamsToRecordedTrace,
+} from './lib/traceStore';
+import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
@@ -52,19 +67,6 @@ const AIChatDrawer = lazy(() =>
     default: m.AIChatDrawer,
   }))
 );
-
-// Rough relative convergence speed by architecture, purely for illustrating
-// *why* different architectures learn at different rates in Comparison Mode -
-// not derived from any real benchmark. 1.0 = baseline (Standard NN).
-const CONVERGENCE_FACTOR: Record<Architecture, number> = {
-  'Standard NN': 1.0,
-  'CNN': 0.9,
-  'Transformer': 0.75,
-  'RNN': 0.55,
-  'GAN': 0.5,
-  'DQN': 0.6,
-  'Custom Model': 1.0,
-};
 
 const WELCOME_SEEN_KEY = 'neuralsight_welcome_seen';
 
@@ -138,28 +140,42 @@ export default function App() {
 
   const [mode, setMode] = useState<Mode>('Train');
 
-  const [useCase, setUseCase] = useState<UseCase>(() => {
-    return getInitialParam('task', 'Classification') as UseCase;
+  const [dataSource, setDataSource] = useState<DataSource>(() => {
+    const initialArch = getInitialParam('arch', 'Standard NN') as Architecture;
+    const archDefaultDataset =
+      ARCHITECTURE_METADATA[initialArch]?.dataSources[0]?.id ?? 'Iris Flowers (Classification)';
+    return getInitialParam('dataset', archDefaultDataset) as DataSource;
   });
 
-  const [dataSource, setDataSource] = useState<DataSource>(() => {
-    return getInitialParam('dataset', 'Iris Flowers (Classification)') as DataSource;
+  const [useCase, setUseCase] = useState<UseCase>(() => {
+    const initialArch = getInitialParam('arch', 'Standard NN') as Architecture;
+    const archDefaultDataset =
+      ARCHITECTURE_METADATA[initialArch]?.dataSources[0]?.id ?? 'Iris Flowers (Classification)';
+    const initialDataset = getInitialParam('dataset', archDefaultDataset) as DataSource;
+    const spec = getDatasetEpochSpec(initialDataset, initialArch);
+    const defaultTask =
+      spec.metricSet === 'regression'
+        ? 'Regression'
+        : ARCHITECTURE_METADATA[initialArch]?.useCases[0]?.id ?? 'Classification';
+    return getInitialParam('task', defaultTask) as UseCase;
   });
 
   const [customModelFile, setCustomModelFile] = useState<File | null>(null);
 
   const [hyperparams, setHyperparams] = useState<Hyperparameters>(() => {
-    const lr = parseFloat(getInitialParam('lr', '0.01'));
-    const bs = parseInt(getInitialParam('bs', '32'), 10);
-    const opt = getInitialParam('opt', 'Adam');
-    const loss = getInitialParam('loss', 'Cross-Entropy');
-    return {
-      learningRate: isNaN(lr) ? 0.01 : lr,
-      batchSize: isNaN(bs) ? 32 : bs,
-      epochs: 100,
+    const initialArch = getInitialParam('arch', 'Standard NN') as Architecture;
+    const archDefaultDataset =
+      ARCHITECTURE_METADATA[initialArch]?.dataSources[0]?.id ?? 'Iris Flowers (Classification)';
+    const initialDataset = getInitialParam('dataset', archDefaultDataset) as DataSource;
+    const spec = getDatasetEpochSpec(initialDataset, initialArch);
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const baseInitial: Hyperparameters = {
+      learningRate: 0.01,
+      batchSize: 32,
+      epochs: spec.defaultEpochs,
       layers: 4,
-      lossFunction: loss as any,
-      optimizer: opt as any,
+      lossFunction: spec.defaultLoss,
+      optimizer: 'Adam',
       failureMode: 'None',
       attentionHeads: 2,
       convLayers: 2,
@@ -171,6 +187,34 @@ export default function App() {
       dqnDiscountFactor: 0.90,
       mlpNeuronsPerLayer: 8,
     };
+    const urlPatch: Partial<Hyperparameters> = {};
+    if (params) {
+      const lrRaw = params.get('lr');
+      if (lrRaw !== null) {
+        const lr = parseFloat(lrRaw);
+        if (!Number.isNaN(lr)) urlPatch.learningRate = lr;
+      }
+      const bsRaw = params.get('bs');
+      if (bsRaw !== null) {
+        const bs = parseInt(bsRaw, 10);
+        if (!Number.isNaN(bs)) urlPatch.batchSize = bs;
+      }
+      const optRaw = params.get('opt');
+      if (optRaw) urlPatch.optimizer = optRaw as any;
+      const lossRaw = params.get('loss');
+      if (lossRaw) urlPatch.lossFunction = lossRaw as any;
+      const epochsRaw = params.get('epochs');
+      if (epochsRaw) {
+        const parsedEpochs = parseInt(epochsRaw, 10);
+        if (!Number.isNaN(parsedEpochs)) {
+          urlPatch.epochs = clampEpochsForDataset(initialDataset, parsedEpochs, initialArch);
+        }
+      }
+    }
+    if (Object.keys(urlPatch).length === 0) {
+      return baseInitial;
+    }
+    return snapHyperparamsToRecordedTrace(initialArch, initialDataset, baseInitial, urlPatch).next;
   });
 
   const [showCodeExport, setShowCodeExport] = useState(false);
@@ -184,9 +228,43 @@ export default function App() {
     { step: number; loss: number; accuracy: number; valLoss?: number; valAccuracy?: number }[]
   >([]);
 
+  const activeTraceMatch = React.useMemo(
+    () => resolveTraceEntry(architecture, dataSource, hyperparams),
+    [
+      architecture,
+      dataSource,
+      hyperparams.learningRate,
+      hyperparams.batchSize,
+      hyperparams.optimizer,
+      hyperparams.lossFunction,
+      hyperparams.failureMode,
+      hyperparams.convLayers,
+      hyperparams.poolingType,
+      hyperparams.stride,
+      hyperparams.layers,
+      hyperparams.mlpNeuronsPerLayer,
+      hyperparams.rnnCellType,
+      hyperparams.rnnUnrollSteps,
+      hyperparams.attentionHeads,
+      hyperparams.dqnExplorationSchedule,
+      hyperparams.dqnDiscountFactor,
+    ]
+  );
+
+  const [activeTrace, setActiveTrace] = useState<RuntimeTrace | null>(() =>
+    activeTraceMatch.entry ? getCachedTrace(activeTraceMatch.entry.runId) : null
+  );
+  const [traceLoadState, setTraceLoadState] = useState<'idle' | 'loading' | 'loaded' | 'error'>(() => {
+    if (!activeTraceMatch.entry) {
+      return architecture === 'Custom Model' || dataSource === 'Text Prompt' ? 'idle' : 'error';
+    }
+    return getCachedTrace(activeTraceMatch.entry.runId) ? 'loaded' : 'loading';
+  });
+
   const [showWelcome, setShowWelcome] = useState(false);
   const [showGlossary, setShowGlossary] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const [pendingTutorPrompt, setPendingTutorPrompt] = useState<string | null>(null);
   const [chatThreads, setChatThreads] = useState<Record<string, ChatMessage[]>>({});
   const [activeSpotlightArch, setActiveSpotlightArch] = useState<Architecture | null>(null);
 
@@ -199,26 +277,121 @@ export default function App() {
     setShowWelcome(false);
   };
 
+  const handleAskTutor = useCallback((prompt: string) => {
+    setShowGlossary(false);
+    setPendingTutorPrompt(prompt);
+    setShowChat(true);
+  }, []);
+
+  const handleConsumePendingPrompt = useCallback(() => {
+    setPendingTutorPrompt(null);
+  }, []);
+
+  const matchedTrace =
+    activeTrace && activeTrace.runId === activeTraceMatch.entry?.runId ? activeTrace : null;
+
+  const effectiveMaxEpochs = React.useMemo(() => {
+    const spec = getDatasetEpochSpec(dataSource, architecture);
+    const clamped = clampEpochsForDataset(
+      dataSource,
+      hyperparams.epochs || spec.defaultEpochs,
+      architecture
+    );
+    return matchedTrace ? Math.min(clamped, matchedTrace.epochsRecorded) : clamped;
+  }, [architecture, dataSource, hyperparams.epochs, matchedTrace]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setStep(0);
+
+    const entry = activeTraceMatch.entry;
+    if (!entry) {
+      setActiveTrace(null);
+      setTraceLoadState(
+        architecture === 'Custom Model' || dataSource === 'Text Prompt' ? 'idle' : 'error'
+      );
+      return;
+    }
+
+    const cached = getCachedTrace(entry.runId);
+    if (cached) {
+      setActiveTrace(cached);
+      setTraceLoadState('loaded');
+      return;
+    }
+
+    setActiveTrace(null);
+    setTraceLoadState('loading');
+    void loadTraceByEntry(entry).then((loaded) => {
+      if (!cancelled) {
+        setActiveTrace(loaded);
+        setTraceLoadState(loaded ? 'loaded' : 'error');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTraceMatch.hash, architecture, dataSource]);
+
   const resetSimulation = useCallback(() => {
     setIsPlaying(false);
     setStep(0);
-    if (architecture === 'GAN') {
-      setMetricsData([{ step: 0, loss: 2.8, accuracy: 0.05, valLoss: 0.4, valAccuracy: 0.95 }]);
+    if (mode === 'Train' && matchedTrace) {
+      const pt = interpolateTracePoint(matchedTrace, 0);
+      setMetricsData([{ ...pt, accuracy: pt.accuracy ?? 0 }]);
     } else {
-      setMetricsData([{ step: 0, loss: 2.5, accuracy: 0.1, valLoss: 2.5, valAccuracy: 0.1 }]);
+      setMetricsData([]);
     }
-  }, [architecture]);
+  }, [mode, matchedTrace]);
 
   const handleRunScenario = useCallback(
     (patch: Partial<Hyperparameters>, autoPlay = true) => {
-      setHyperparams((prev) => ({ ...prev, ...patch }));
+      const { next: nextHyperparams, entry: nextEntry } = snapHyperparamsToRecordedTrace(
+        architecture,
+        dataSource,
+        hyperparams,
+        patch
+      );
+      setHyperparams(nextHyperparams);
       setStep(0);
-      if (architecture === 'GAN') {
-        setMetricsData([{ step: 0, loss: 2.8, accuracy: 0.05, valLoss: 0.4, valAccuracy: 0.95 }]);
+      const nextCached = nextEntry ? getCachedTrace(nextEntry.runId) : null;
+      if (mode === 'Train' && nextCached) {
+        const pt = interpolateTracePoint(nextCached, 0);
+        setMetricsData([{ ...pt, accuracy: pt.accuracy ?? 0 }]);
       } else {
-        setMetricsData([{ step: 0, loss: 2.5, accuracy: 0.1, valLoss: 2.5, valAccuracy: 0.1 }]);
+        setMetricsData([]);
       }
       setIsPlaying(autoPlay);
+    },
+    [architecture, dataSource, mode, hyperparams]
+  );
+
+  const handleDataSourceChange = useCallback(
+    (nextDataset: DataSource) => {
+      setDataSource(nextDataset);
+      const spec = getDatasetEpochSpec(nextDataset, architecture);
+      setHyperparams((prev) => {
+        const { next } = snapHyperparamsToRecordedTrace(architecture, nextDataset, prev, {
+          epochs: spec.defaultEpochs,
+          lossFunction: spec.defaultLoss,
+        });
+        return next;
+      });
+      const meta = ARCHITECTURE_METADATA[architecture];
+      if (spec.metricSet === 'regression' && meta.useCases.some((u) => u.id === 'Regression')) {
+        setUseCase('Regression');
+      } else if (
+        spec.metricSet === 'classification' &&
+        meta.useCases.some((u) => u.id === 'Classification')
+      ) {
+        setUseCase('Classification');
+      } else if (
+        spec.metricSet === 'lm' &&
+        meta.useCases.some((u) => u.id === 'Generation')
+      ) {
+        setUseCase('Generation');
+      }
     },
     [architecture]
   );
@@ -230,14 +403,57 @@ export default function App() {
     if (meta.useCases.length > 0) {
       setUseCase(meta.useCases[0].id);
     }
-    if (meta.dataSources.length > 0) {
-      setDataSource(meta.dataSources[0].id);
+    const firstDataset = meta.dataSources[0]?.id;
+    const baseTopologyReset: Partial<Hyperparameters> = {
+      failureMode: 'None',
+      learningRate: 0.01,
+      batchSize: 32,
+      optimizer: 'Adam',
+      layers: 4,
+      mlpNeuronsPerLayer: 8,
+      convLayers: 2,
+      poolingType: 'Max',
+      stride: 1,
+      attentionHeads: 2,
+      rnnCellType: 'LSTM',
+      rnnUnrollSteps: 5,
+      dqnExplorationSchedule: 'Standard',
+      dqnDiscountFactor: 0.90,
+    };
+    if (firstDataset) {
+      setDataSource(firstDataset);
+      const spec = getDatasetEpochSpec(firstDataset, newArch);
+      setHyperparams((prev) => ({
+        ...prev,
+        ...baseTopologyReset,
+        epochs: spec.defaultEpochs,
+        lossFunction: spec.defaultLoss,
+      }));
+    } else {
+      setHyperparams((prev) => ({ ...prev, ...baseTopologyReset }));
     }
-    setHyperparams((prev) => ({ ...prev, failureMode: 'None' }));
     setIsPlaying(false);
     setStep(0);
     setViewStage('configure');
   };
+
+  const stepForward = useCallback(() => {
+    setStep((s) => {
+      if (mode === 'Train') {
+        const maxTick = effectiveMaxEpochs * TICKS_PER_EPOCH;
+        return Math.min(maxTick, s + 1);
+      }
+      return s + 1;
+    });
+  }, [mode, effectiveMaxEpochs]);
+  const stepBackward = useCallback(() => setStep((s) => Math.max(0, s - 1)), []);
+  const handleSeekStep = useCallback(
+    (nextStep: number) => {
+      const maxTick = effectiveMaxEpochs * TICKS_PER_EPOCH;
+      setStep(Math.max(0, Math.min(maxTick, Math.floor(nextStep))));
+    },
+    [effectiveMaxEpochs]
+  );
 
   // Simulation loop
   React.useEffect(() => {
@@ -247,8 +463,8 @@ export default function App() {
       interval = setInterval(() => {
         setStep((s) => {
           if (mode === 'Train') {
-            const nextEpoch = Math.floor((s + 1) / 50) + 1;
-            if (nextEpoch > hyperparams.epochs) {
+            const maxTick = effectiveMaxEpochs * TICKS_PER_EPOCH;
+            if (s + 1 > maxTick) {
               setIsPlaying(false);
               return s;
             }
@@ -258,116 +474,30 @@ export default function App() {
       }, speed);
     }
     return () => clearInterval(interval);
-  }, [isPlaying, speed, mode, hyperparams.epochs]);
+  }, [isPlaying, speed, mode, effectiveMaxEpochs]);
 
   // Metrics update
   React.useEffect(() => {
-    if (step === 0) {
-      if (architecture === 'GAN') {
-        setMetricsData([{ step: 0, loss: 2.8, accuracy: 0.05, valLoss: 0.4, valAccuracy: 0.95 }]);
-      } else {
-        setMetricsData([{ step: 0, loss: 2.5, accuracy: 0.1, valLoss: 2.5, valAccuracy: 0.1 }]);
-      }
+    if (mode === 'Train' && matchedTrace) {
+      const series = buildTraceSeriesUpToStep(matchedTrace, step).map((pt) => ({
+        ...pt,
+        accuracy: pt.accuracy ?? 0,
+      }));
+      setMetricsData(series);
       return;
     }
 
-    setMetricsData((prev) => {
-      const defaultInitial =
-        architecture === 'GAN'
-          ? { step: 0, loss: 2.8, accuracy: 0.05, valLoss: 0.4, valAccuracy: 0.95 }
-          : { step: 0, loss: 2.5, accuracy: 0.1, valLoss: 2.5, valAccuracy: 0.1 };
-      const last = prev[prev.length - 1] || defaultInitial;
+    setMetricsData([]);
+  }, [step, mode, matchedTrace]);
 
-      let newLoss, newAcc, newValLoss, newValAcc;
-      if (mode === 'Train') {
-        const lr = hyperparams.learningRate;
-        const batchSize = hyperparams.batchSize || 32;
-        const opt = hyperparams.optimizer || 'Adam';
-        const lossFn = hyperparams.lossFunction || 'Cross-Entropy';
+  const activeLayerStats = React.useMemo(() => {
+    if (mode !== 'Train' || !matchedTrace) {
+      return undefined;
+    }
+    return interpolateLayerStats(matchedTrace, step);
+  }, [mode, matchedTrace, step]);
 
-        const optFactor = opt === 'Adam' ? 1.2 : opt === 'RMSprop' ? 1.05 : 0.85;
-        const batchNoiseScale = Math.min(0.2, 0.5 / Math.sqrt(batchSize));
-        const lossScale = lossFn === 'MSE' ? 0.7 : lossFn === 'Huber' ? 0.85 : 1.0;
-
-        const decay = lr * 5 * CONVERGENCE_FACTOR[architecture] * optFactor * lossScale;
-
-        if (architecture === 'GAN') {
-          if (hyperparams.failureMode === 'Discriminator Overpowering') {
-            newLoss = Math.min(8.0, last.loss + 0.15 + Math.random() * 0.05);
-            newValLoss = Math.max(0.001, (last.valLoss || 0.4) * 0.85);
-            newAcc = Math.max(0.001, last.accuracy * 0.7);
-            newValAcc = Math.min(0.999, (last.valAccuracy || 0.95) + 0.005);
-          } else if (hyperparams.failureMode === 'Mode Collapse') {
-            newLoss = 0.38 + (Math.random() * 0.04 - 0.02);
-            newValLoss = 0.82 + (Math.random() * 0.06 - 0.03);
-            newAcc = 0.68 + (Math.random() * 0.04 - 0.02);
-            newValAcc = 0.72 + (Math.random() * 0.04 - 0.02);
-          } else {
-            const progress = Math.min(1.0, step / 30);
-            const targetGLoss = 0.693;
-            const targetDLoss = 1.386;
-            const noise = (Math.random() * 2 - 1) * batchNoiseScale;
-            const oscillation = Math.sin(step * 0.6) * 0.12;
-            newLoss = Math.max(0.2, last.loss + (targetGLoss - last.loss) * decay + oscillation + noise);
-            newValLoss = Math.max(
-              0.3,
-              (last.valLoss || 0.4) + (targetDLoss - (last.valLoss || 0.4)) * decay - oscillation + noise
-            );
-            newAcc = Math.min(0.52, Math.max(0.05, 0.05 + progress * 0.44 + oscillation * 0.15));
-            newValAcc = Math.max(0.5, Math.min(0.98, 0.98 - progress * 0.46 - oscillation * 0.15));
-          }
-        } else if (hyperparams.failureMode === 'Exploding Gradients') {
-          newLoss = last.loss > 1000 ? NaN : last.loss * (1.1 + Math.random() * 0.5);
-          newAcc = last.accuracy * 0.9;
-          newValLoss = newLoss;
-          newValAcc = newAcc;
-        } else if (hyperparams.failureMode === 'Vanishing Gradients') {
-          newLoss = last.loss + (Math.random() * 0.01 - 0.005);
-          newAcc = last.accuracy + (Math.random() * 0.002 - 0.001);
-          newValLoss = last.valLoss;
-          newValAcc = last.valAccuracy;
-        } else {
-          let bounce = 0;
-          if (lr >= 0.1 || opt === 'SGD') {
-            bounce = Math.sin(step * 0.8) * lr * (opt === 'SGD' ? 6 : 3) + Math.random() * batchNoiseScale;
-          }
-
-          const stochasticJitter = (Math.random() * 2 - 1) * batchNoiseScale;
-          newLoss = Math.max(0.01, last.loss - decay + bounce + stochasticJitter);
-          newAcc = Math.min(
-            0.99,
-            last.accuracy + (0.99 - last.accuracy) * decay * 2 + Math.random() * batchNoiseScale * 0.5
-          );
-
-          if (hyperparams.failureMode === 'Overfitting') {
-            newValLoss = Math.min(5.0, (last.valLoss || 2.5) + decay * 0.5 + Math.random() * batchNoiseScale);
-            newValAcc = Math.max(0.1, (last.valAccuracy || 0.1) - decay * 0.5);
-          } else {
-            newValLoss = newLoss * 1.1 + Math.random() * batchNoiseScale;
-            newValAcc = newAcc * 0.95 + Math.random() * 0.02;
-          }
-        }
-      } else {
-        newLoss = last.loss;
-        newAcc = last.accuracy;
-        newValLoss = last.valLoss;
-        newValAcc = last.valAccuracy;
-      }
-
-      const newData = [...prev, { step, loss: newLoss, accuracy: newAcc, valLoss: newValLoss, valAccuracy: newValAcc }];
-      if (newData.length > 50) newData.shift();
-      return newData;
-    });
-  }, [
-    step,
-    mode,
-    hyperparams.learningRate,
-    hyperparams.batchSize,
-    hyperparams.optimizer,
-    hyperparams.lossFunction,
-    architecture,
-    hyperparams.failureMode,
-  ]);
+  const latestMetricPoint = metricsData[metricsData.length - 1];
 
   const renderVisualizer = () => {
     switch (architecture) {
@@ -380,6 +510,9 @@ export default function App() {
             useCase={useCase}
             dataSource={dataSource}
             isPlaying={isPlaying}
+            layerStats={activeLayerStats}
+            latestMetrics={latestMetricPoint}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'Transformer':
@@ -389,6 +522,9 @@ export default function App() {
             step={step}
             mode={mode}
             dataSource={dataSource}
+            isPlaying={isPlaying}
+            layerStats={activeLayerStats}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'DQN':
@@ -398,7 +534,9 @@ export default function App() {
             step={step}
             mode={mode}
             dataSource={dataSource}
+            latestMetrics={latestMetricPoint}
             isSpotlightOpen={activeSpotlightArch !== null}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'Standard NN':
@@ -409,6 +547,8 @@ export default function App() {
             mode={mode}
             useCase={useCase}
             dataSource={dataSource}
+            layerStats={activeLayerStats}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'GAN':
@@ -419,6 +559,8 @@ export default function App() {
             mode={mode}
             useCase={useCase}
             dataSource={dataSource}
+            latestMetrics={latestMetricPoint}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'RNN':
@@ -428,6 +570,8 @@ export default function App() {
             step={step}
             mode={mode}
             dataSource={dataSource}
+            layerStats={activeLayerStats}
+            onAskTutor={handleAskTutor}
           />
         );
       case 'Custom Model':
@@ -450,12 +594,20 @@ export default function App() {
   const simulationContext: SimulationContextSnapshot = React.useMemo(() => {
     const latest = metricsData.length > 0 ? metricsData[metricsData.length - 1] : null;
     const first = metricsData.length > 2 ? metricsData[0] : null;
+    const metricSet = getDatasetEpochSpec(dataSource, architecture).metricSet;
+    const isRegression = metricSet === 'regression';
+    const isRL = metricSet === 'rl';
     let recentTrend = '';
     if (latest) {
       if (Number.isNaN(latest.loss)) {
         recentTrend = 'loss diverged to NaN';
       } else if (first && !Number.isNaN(first.loss)) {
-        recentTrend = `over last ${metricsData.length} points: loss ${first.loss.toFixed(2)} -> ${latest.loss.toFixed(2)}, accuracy ${(first.accuracy * 100).toFixed(1)}% -> ${(latest.accuracy * 100).toFixed(1)}%`;
+        const scorePart = isRL
+          ? `mean reward ${first.accuracy.toFixed(1)} -> ${latest.accuracy.toFixed(1)}`
+          : isRegression
+          ? `R² ${first.accuracy.toFixed(3)} -> ${latest.accuracy.toFixed(3)}`
+          : `accuracy ${(first.accuracy * 100).toFixed(1)}% -> ${(latest.accuracy * 100).toFixed(1)}%`;
+        recentTrend = `over last ${metricsData.length} points: ${isRL ? 'TD loss' : 'loss'} ${first.loss.toFixed(2)} -> ${latest.loss.toFixed(2)}, ${scorePart}`;
       }
     }
     return {
@@ -532,7 +684,7 @@ export default function App() {
           useCase={useCase}
           setUseCase={setUseCase}
           dataSource={dataSource}
-          setDataSource={setDataSource}
+          setDataSource={handleDataSourceChange}
           hyperparams={hyperparams}
           setHyperparams={setHyperparams}
           customModelFile={customModelFile}
@@ -578,7 +730,7 @@ export default function App() {
           useCase={useCase}
           setUseCase={setUseCase}
           dataSource={dataSource}
-          setDataSource={setDataSource}
+          setDataSource={handleDataSourceChange}
           hyperparams={hyperparams}
           setHyperparams={setHyperparams}
           resetSimulation={resetSimulation}
@@ -594,6 +746,7 @@ export default function App() {
             setIsPlaying(false);
             setViewStage('configure');
           }}
+          maxRecordedEpochs={matchedTrace?.epochsRecorded}
         />
       </div>
 
@@ -714,26 +867,40 @@ export default function App() {
         {/* Bottom Panel: Compact Playback Controls & Floating Metrics HUD */}
         {architecture !== 'Custom Model' && (
           <>
-            <MetricsHUD
-              data={metricsData}
-              isOverfitting={hyperparams.failureMode === 'Overfitting'}
-              failureMode={hyperparams.failureMode}
-              architecture={architecture}
-              step={step}
-              mode={mode}
-              epochs={hyperparams.epochs}
-            />
+            {dataSource !== 'Text Prompt' && (
+              <MetricsHUD
+                data={metricsData}
+                isOverfitting={hyperparams.failureMode === 'Overfitting'}
+                failureMode={hyperparams.failureMode}
+                architecture={architecture}
+                step={step}
+                mode={mode}
+                epochs={effectiveMaxEpochs}
+                metricSet={getDatasetEpochSpec(dataSource, architecture).metricSet}
+                traceStatus={matchedTrace?.status}
+                traceLoadError={traceLoadState === 'error'}
+              />
+            )}
 
-            <div className="h-16 flex items-center justify-center bg-slate-900/95 border-t border-slate-800/80 z-20 shrink-0 shadow-[0_-4px_25px_rgba(2,6,23,0.7)] px-4">
+            <div className="relative h-16 flex items-center justify-center bg-slate-900/95 border-t border-slate-800/80 z-20 shrink-0 shadow-[0_-4px_25px_rgba(2,6,23,0.7)] px-4">
               <div className="w-full max-w-xl">
                 <PlaybackControls
                   isPlaying={isPlaying}
-                  togglePlay={() => setIsPlaying(!isPlaying)}
-                  stepForward={() => setStep((s) => s + 1)}
-                  stepBackward={() => setStep((s) => Math.max(0, s - 1))}
+                  togglePlay={() => setIsPlaying((p) => !p)}
+                  stepForward={stepForward}
+                  stepBackward={stepBackward}
                   reset={resetSimulation}
                   speed={speed}
                   setSpeed={setSpeed}
+                  step={step}
+                  maxEpochs={effectiveMaxEpochs}
+                  onSeek={handleSeekStep}
+                  unitLabel={
+                    getDatasetEpochSpec(dataSource, architecture).metricSet === 'rl'
+                      ? 'Episode'
+                      : 'Epoch'
+                  }
+                  showScrubber={mode === 'Train' && dataSource !== 'Text Prompt'}
                 />
               </div>
             </div>
@@ -750,6 +917,8 @@ export default function App() {
             simulationContext={simulationContext}
             messages={chatThreads[architecture] ?? []}
             onMessagesChange={handleChatMessagesChange}
+            pendingPrompt={pendingTutorPrompt}
+            onConsumePendingPrompt={handleConsumePendingPrompt}
           />
         </Suspense>
       )}

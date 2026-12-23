@@ -4,14 +4,18 @@ import { PREDEFINED_PROMPTS } from '../../lib/prompts';
 import { RNNUnrolledSequence } from './RNNUnrolledSequence';
 import { RNNFoldedCell } from './RNNFoldedCell';
 import { RNNCellMathModal } from './RNNCellMathModal';
+import type { TraceLayerStat } from '../../lib/traceConfig';
 import { RNNComparisonModal } from './RNNComparisonModal';
-import { RefreshCw, AlignLeft, ArrowRightLeft } from 'lucide-react';
+import { LayerStatsStrip } from './LayerStatsStrip';
+import { RefreshCw, AlignLeft, ArrowRightLeft, MessageSquare } from 'lucide-react';
 
 interface RNNVisualizerProps {
   hyperparams: Hyperparameters;
   step: number;
   mode: Mode;
   dataSource: DataSource;
+  layerStats?: TraceLayerStat[];
+  onAskTutor?: (prompt: string) => void;
 }
 
 type RNNViewMode = 'unrolled' | 'folded';
@@ -21,6 +25,8 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
   step, 
   mode, 
   dataSource,
+  layerStats,
+  onAskTutor,
 }) => {
   const [viewMode, setViewMode] = useState<RNNViewMode>('unrolled');
   const [selectedPromptIdx, setSelectedPromptIdx] = useState(0);
@@ -184,6 +190,21 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
             </div>
           )}
 
+          {onAskTutor && (
+            <button
+              type="button"
+              onClick={() =>
+                onAskTutor(
+                  `Explain this ${hyperparams.rnnCellType || 'Vanilla RNN'} sequence step: processing token "${tokens[currentTokenIdx]}" at t=${currentTokenIdx} (unrollSteps=${maxSteps}, signal=${getSignalStrength(currentTokenIdx).toFixed(2)}, failureMode="${hyperparams.failureMode}"). How does the hidden state h_t carry or lose earlier context?`
+                )
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/35 transition-colors cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Explain this</span>
+            </button>
+          )}
+
           <button
             onClick={() => setShowComparison(true)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
@@ -198,6 +219,8 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
         </div>
 
       </div>
+
+      {mode === 'Train' && <LayerStatsStrip layerStats={layerStats} step={step} />}
 
       {/* Main Viewport Content */}
       <div className="w-full flex justify-center z-10">
@@ -216,6 +239,7 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
             onSelectCellToInspect={(idx) => setInspectedStepIdx(idx)}
             isGeneratingCycle={isGeneratingCycle}
             activePromptNext={activePrompt?.next}
+            onAskTutor={onAskTutor}
           />
         ) : (
           <RNNFoldedCell
@@ -245,6 +269,7 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
           inputVector={getInputVectorForStep(inspectedStepIdx)}
           newHidden={getHiddenVectorForStep(inspectedStepIdx)}
           failureMode={hyperparams.failureMode}
+          onAskTutor={onAskTutor}
         />
       )}
 

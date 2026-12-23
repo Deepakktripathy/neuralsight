@@ -17,6 +17,7 @@ interface RNNUnrolledSequenceProps {
   onSelectCellToInspect: (stepIdx: number) => void;
   isGeneratingCycle: boolean;
   activePromptNext?: string;
+  onAskTutor?: (prompt: string) => void;
 }
 
 export const RNNUnrolledSequence: React.FC<RNNUnrolledSequenceProps> = ({
@@ -32,6 +33,7 @@ export const RNNUnrolledSequence: React.FC<RNNUnrolledSequenceProps> = ({
   onSelectCellToInspect,
   isGeneratingCycle,
   activePromptNext,
+  onAskTutor,
 }) => {
   const isBackprop = mode === 'Train' && step % 10 >= 5 && step > 0;
 
@@ -134,9 +136,17 @@ export const RNNUnrolledSequence: React.FC<RNNUnrolledSequenceProps> = ({
 
                 {/* Recurrent Cell Box */}
                 <div className="relative w-full max-w-[120px]">
-                  <LayerTooltip 
-                    label={`RNN Cell (Step ${i})`} 
-                    description={`Processes input "${token}" with previous memory. Click to inspect full matrix math.`} 
+                  <LayerTooltip
+                    label={`RNN Cell (Step ${i})`}
+                    description={`Processes input "${token}" with previous memory. Click to inspect full matrix math.`}
+                    onAskTutor={
+                      onAskTutor
+                        ? () =>
+                            onAskTutor(
+                              `Explain what happens inside the RNN cell at step t=${i} when processing token "${token}" (signalStrength=${signalStrength.toFixed(2)}, mode=${mode}).`
+                            )
+                        : undefined
+                    }
                   />
 
                   <div

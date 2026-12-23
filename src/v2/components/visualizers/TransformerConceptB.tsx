@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { Play, Pause, RotateCcw, ArrowUp, Layers, Activity, Sparkles } from 'lucide-react';
+import { Play, Pause, RotateCcw, ArrowUp, Layers, Activity, Sparkles, MessageSquare } from 'lucide-react';
 import { Mode, FailureMode } from '../../types';
 
 interface TransformerConceptBProps {
@@ -9,13 +9,16 @@ interface TransformerConceptBProps {
   step?: number;
   failureMode?: FailureMode;
   dataSource?: string;
+  onAskTutor?: (prompt: string) => void;
 }
 
 type BlockStage = 0 | 1 | 2 | 3 | 4 | 5; // 0: Input+PE, 1: MultiHead, 2: Add&Norm 1, 3: FFN, 4: Add&Norm 2, 5: Softmax Output
 
 export const TransformerConceptB: React.FC<TransformerConceptBProps> = ({
   tokens,
-  dataSource
+  dataSource,
+  failureMode,
+  onAskTutor
 }) => {
   const [activeStage, setActiveStage] = useState<BlockStage>(1);
   const [isPlaying, setIsPlaying] = useState(true);
@@ -350,11 +353,27 @@ export const TransformerConceptB: React.FC<TransformerConceptBProps> = ({
         <div className="lg:col-span-4 bg-slate-950 p-4 rounded-xl border border-slate-800 flex flex-col justify-between text-left">
           
           <div>
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-2 mb-3">
-              <Activity className="w-4 h-4 text-emerald-400" />
-              <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wide">
-                Architectural Block Inspector
-              </h4>
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-400" />
+                <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wide">
+                  Architectural Block Inspector
+                </h4>
+              </div>
+              {onAskTutor && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAskTutor(
+                      `Explain the "${selectedLayerInfo}" stage inside a Transformer block (active dataset: ${dataSource || 'Text Prompt'}, failureMode: ${failureMode || 'Healthy'}). What role does it play in the forward and backward pass?`
+                    )
+                  }
+                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 transition-colors cursor-pointer"
+                >
+                  <MessageSquare className="w-3 h-3" />
+                  <span>Explain this</span>
+                </button>
+              )}
             </div>
 
             {/* Dynamic Content based on selected layer */}

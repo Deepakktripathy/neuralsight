@@ -10,7 +10,9 @@
     "preview": "vite preview --port=3000 --host=0.0.0.0",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
-    "eval:router": "tsx scripts/eval-router.ts"
+    "eval:router": "tsx scripts/eval-router.ts",
+    "ingest:traces": "tsx scripts/ingest-traces.ts",
+    "test:traces": "tsx scripts/test-traces.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

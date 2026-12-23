@@ -6,14 +6,17 @@ import { DQNMarketTrading } from './dqn/DQNMarketTrading';
 import { DQNNetworkView } from './dqn/DQNNetworkView';
 import { DQNReplayBuffer } from './dqn/DQNReplayBuffer';
 import { DQNMathModal } from './dqn/DQNMathModal';
-import { Database, Gamepad2, Zap } from 'lucide-react';
+import type { MetricPoint } from '../MetricsChart';
+import { Database, Gamepad2, Zap, MessageSquare } from 'lucide-react';
 
 interface RLVisualizerProps {
   hyperparams: Hyperparameters;
   step: number;
   mode: Mode;
   dataSource?: DataSource;
+  latestMetrics?: MetricPoint;
   isSpotlightOpen?: boolean;
+  onAskTutor?: (prompt: string) => void;
 }
 
 type DQNViewTab = 'environment' | 'mechanics';
@@ -23,7 +26,9 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
   step,
   mode,
   dataSource = 'Gridworld Maze',
+  latestMetrics,
   isSpotlightOpen = false,
+  onAskTutor,
 }) => {
   const [activeTab, setActiveTab] = useState<DQNViewTab>('environment');
   const [isMathModalOpen, setIsMathModalOpen] = useState(false);
@@ -42,17 +47,24 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
   const explorationSchedule = hyperparams.dqnExplorationSchedule || 'Standard';
   const discountFactor = hyperparams.dqnDiscountFactor ?? 0.90;
 
-  // Exploration rate epsilon: decays during training according to schedule
+  // Exploration rate epsilon: use real trace epsilon during Train playback when matched
   const epsilon = useMemo(() => {
     if (mode === 'Inference') return 0.0; // pure greedy exploitation in inference
-    if (isPoorExploration) return 0.0; // failure mode: no exploration
-    
-    // Schedule decay rate
+    if (
+      mode === 'Train' &&
+      latestMetrics &&
+      typeof latestMetrics.valAccuracy === 'number' &&
+      Number.isFinite(latestMetrics.valAccuracy)
+    ) {
+      return Math.max(0, Math.min(1, latestMetrics.valAccuracy));
+    }
+    if (isPoorExploration) return 0.0;
+
+    // Fallback when trace metrics are not yet loaded
     const decayDivisor = explorationSchedule === 'Fast (Greedy)' ? 40 : (explorationSchedule === 'High Exploration' ? 240 : 120);
     const minEpsilon = explorationSchedule === 'High Exploration' ? 0.20 : 0.05;
-    const decay = Math.max(minEpsilon, 1.0 - (step / decayDivisor));
-    return decay;
-  }, [mode, isPoorExploration, step, explorationSchedule]);
+    return Math.max(minEpsilon, 1.0 - (step / decayDivisor));
+  }, [mode, isPoorExploration, latestMetrics, step, explorationSchedule]);
 
   // Environment-specific state and dynamics
   const envType = dataSource?.includes('CartPole')
@@ -227,15 +239,30 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
           </div>
         </div>
 
-        {/* Right: Math Inspector Trigger */}
+        {/* Right: Math Inspector & Tutor Triggers */}
         <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
           <button
             onClick={() => setIsMathModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all shadow-sm cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5 text-amber-400" />
             <span>Bellman Math</span>
           </button>
+
+          {onAskTutor && (
+            <button
+              type="button"
+              onClick={() =>
+                onAskTutor(
+                  `Explain this DQN decision at step ${step}: state=${stateDesc}, selectedAction="${selectedAction}", epsilon=${epsilon.toFixed(2)}, gamma=${discountFactor}, ${latestMetrics && typeof latestMetrics.accuracy === 'number' ? `meanReward=${latestMetrics.accuracy.toFixed(2)}, tdLoss=${latestMetrics.loss.toFixed(3)}, ` : ''}reward=${reward}, and failureMode="${hyperparams.failureMode}". Why did the agent pick this action and how does Bellman target updating work?`
+                )
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/35 transition-colors cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Explain this</span>
+            </button>
+          )}
         </div>
 
       </div>
@@ -319,6 +346,7 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
         gamma={discountFactor}
         alpha={hyperparams.learningRate || 0.01}
         failureMode={hyperparams.failureMode}
+        onAskTutor={onAskTutor}
       />
 
     </div>

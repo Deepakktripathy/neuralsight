@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Check, Scan, Sparkles } from 'lucide-react';
+import { ArrowRight, Check, Scan, Sparkles, MessageSquare } from 'lucide-react';
 import { DataSource } from '../../types';
 import {
   CNNSampleImage,
@@ -18,6 +18,7 @@ interface CNNUnifiedConvolutionProps {
   step: number;
   stride?: 1 | 2 | 3;
   onScanStateChange?: (isScanning: boolean) => void;
+  onAskTutor?: (prompt: string) => void;
 }
 
 export const CNNUnifiedConvolution: React.FC<CNNUnifiedConvolutionProps> = ({
@@ -30,6 +31,7 @@ export const CNNUnifiedConvolution: React.FC<CNNUnifiedConvolutionProps> = ({
   step: globalStep,
   stride = 1,
   onScanStateChange,
+  onAskTutor,
 }) => {
   // Determine sample list based on dataset
   const datasetKey = useMemo(() => {
@@ -234,6 +236,19 @@ export const CNNUnifiedConvolution: React.FC<CNNUnifiedConvolutionProps> = ({
 
         {/* Clean unboxed inline status indicator */}
         <div className="flex items-center gap-2 font-mono text-[11px]">
+          {onAskTutor && (
+            <button
+              onClick={() =>
+                onAskTutor(
+                  `Explain this 3x3 edge-detector kernel at window (${kx}, ${ky}) with stride ${stride} on "${selectedSample.name}". Why is the dot product ${sum.toFixed(2)}?`
+                )
+              }
+              className="font-sans inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 font-medium cursor-pointer mr-1"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Explain this</span>
+            </button>
+          )}
           {isScanning ? (
             <span className="text-indigo-300 flex items-center gap-1.5 font-medium">
               <Scan className="w-3.5 h-3.5 animate-spin" />

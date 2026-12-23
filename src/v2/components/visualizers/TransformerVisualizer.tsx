@@ -5,6 +5,8 @@ import { PREDEFINED_PROMPTS } from '../../lib/prompts';
 import { TransformerDataIngestion } from './TransformerDataIngestion';
 import { TransformerConceptA } from './TransformerConceptA';
 import { TransformerConceptB } from './TransformerConceptB';
+import type { TraceLayerStat } from '../../lib/traceConfig';
+import { LayerStatsStrip } from './LayerStatsStrip';
 import { TransformerGuideModal } from './TransformerGuideModal';
 import { Compass, Layers, BookOpen } from 'lucide-react';
 
@@ -13,6 +15,8 @@ interface TransformerVisualizerProps {
   step: number;
   mode: Mode;
   dataSource: DataSource;
+  layerStats?: TraceLayerStat[];
+  onAskTutor?: (prompt: string) => void;
 }
 
 type ConceptView = 'concept_a' | 'concept_b';
@@ -22,6 +26,8 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
   step, 
   mode, 
   dataSource,
+  layerStats,
+  onAskTutor,
 }) => {
   const [selectedPromptIdx, setSelectedPromptIdx] = useState(0);
   const [showIngestion, setShowIngestion] = useState(true);
@@ -147,6 +153,8 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
 
       </div>
 
+      {mode === 'Train' && <LayerStatsStrip layerStats={layerStats} step={step} />}
+
       {/* Concept Visualization Canvas */}
       <div className="w-full flex justify-center z-20 pb-8">
         <AnimatePresence mode="wait">
@@ -166,6 +174,7 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
                 failureMode={hyperparams.failureMode}
                 dataSource={dataSource}
                 attentionHeads={hyperparams.attentionHeads || 2}
+                onAskTutor={onAskTutor}
               />
             </motion.div>
           ) : (
@@ -183,6 +192,7 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
                 step={step}
                 failureMode={hyperparams.failureMode}
                 dataSource={dataSource}
+                onAskTutor={onAskTutor}
               />
             </motion.div>
           )}

@@ -5,6 +5,7 @@ import { LayerTooltip } from '../LayerTooltip';
 import { getArchitectureTooltip } from '../../utils/tooltips';
 import { CNNUnifiedConvolution } from './CNNUnifiedConvolution';
 import { CNN_SAMPLES_BY_DATASET, CNNSampleImage } from './cnnSamples';
+import type { TraceLayerStat } from '../../lib/traceConfig';
 
 interface CNNVisualizerProps {
   hyperparams: Hyperparameters;
@@ -13,6 +14,9 @@ interface CNNVisualizerProps {
   useCase: UseCase;
   dataSource?: DataSource;
   isPlaying?: boolean;
+  layerStats?: TraceLayerStat[];
+  latestMetrics?: { accuracy?: number; valAccuracy?: number };
+  onAskTutor?: (prompt: string) => void;
 }
 
 export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
@@ -21,6 +25,9 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
   mode,
   dataSource,
   isPlaying = false,
+  layerStats,
+  latestMetrics,
+  onAskTutor,
 }) => {
   const datasetKey = useMemo(() => {
     if (dataSource?.includes('CIFAR')) return 'cifar';
@@ -67,25 +74,65 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
     return l;
   }, [convLayersCount, poolingType, classLabels]);
 
-  // Derive activation values based on current step, mode, and selected sample
+  // Derive activation values based on current step, mode, recorded weights, and selected sample
   const getActivation = (layerIdx: number, nodeIdx: number) => {
     let act: number;
+    const layer = layers[layerIdx];
+    const stat =
+      layerStats && layerStats.length > 0
+        ? layer?.id.startsWith('conv-1') || layer?.id.startsWith('pool-1')
+          ? layerStats[0]
+          : layer?.id.startsWith('conv-2') || layer?.id.startsWith('pool-2')
+          ? layerStats[Math.min(1, layerStats.length - 1)]
+          : layer?.id === 'output'
+          ? layerStats[layerStats.length - 1]
+          : layerStats[Math.min(layerStats.length - 1, Math.max(0, layerIdx - 1))]
+        : undefined;
+
     if (layerIdx === layers.length - 1) {
-      // Output layer: reflect selected sample
-      const currentClassIdx = selectedSample.id.includes('3') ? 1 : selectedSample.id.includes('7') ? 2 : 0;
+      // Output layer: reflect selected sample & recorded validation/train confidence
+      const sampleClassMap: Record<string, number> = {
+        mnist_0: 0,
+        mnist_3: 1,
+        mnist_7: 2,
+        cifar_plane: 0,
+        cifar_car: 1,
+        cifar_ship: 2,
+        xray_normal: 0,
+        xray_pneumonia: 1,
+        xray_cardio: 2,
+      };
+      const currentClassIdx = sampleClassMap[selectedSample.id] ?? 0;
       const isTargetClass = nodeIdx === currentClassIdx;
 
       if (mode === 'Train') {
-        const trainProgress = Math.min(1, (step % 40) / 25);
-        act = isTargetClass 
-          ? 0.4 + trainProgress * 0.55 + Math.sin(step + nodeIdx) * 0.05
-          : Math.max(0.02, (1 - trainProgress) * 0.3 + Math.cos(step + nodeIdx) * 0.04);
+        const realAcc = latestMetrics?.valAccuracy ?? latestMetrics?.accuracy;
+        if (typeof realAcc === 'number' && Number.isFinite(realAcc) && layerStats) {
+          const targetProb = Math.max(0.05, Math.min(0.99, realAcc));
+          const otherClasses = datasetKey === 'xray' ? 2 : 9;
+          const restProb = (1 - targetProb) / otherClasses;
+          const jitter = step === 0 ? 0 : Math.sin(step * 0.4 + nodeIdx) * 0.008;
+          act = isTargetClass
+            ? Math.max(0.05, Math.min(0.99, targetProb + jitter))
+            : Math.max(0.005, restProb - jitter * 0.25);
+        } else {
+          const trainProgress = Math.min(1, (step % 40) / 25);
+          act = isTargetClass
+            ? 0.4 + trainProgress * 0.55 + Math.sin(step + nodeIdx) * 0.05
+            : Math.max(0.02, (1 - trainProgress) * 0.3 + Math.cos(step + nodeIdx) * 0.04);
+        }
       } else {
         // Inference: strong confident prediction
-        act = isTargetClass ? 0.92 : (nodeIdx === 1 ? 0.05 : 0.03);
+        act = isTargetClass ? 0.92 : (nodeIdx === (currentClassIdx + 1) % classLabels.length ? 0.05 : 0.03);
       }
     } else if (mode === 'Train') {
-      act = Math.sin((step * 0.5) + layerIdx + nodeIdx) * 0.5 + 0.5;
+      if (stat) {
+        const weightStrength = Math.min(0.85, 0.22 + stat.std * 0.8 + stat.norm * 0.03);
+        const pulse = Math.sin((step * 0.35) + layerIdx + nodeIdx * 0.7) * 0.5 + 0.5;
+        act = Math.max(0.08, Math.min(0.98, weightStrength * (0.6 + 0.4 * pulse)));
+      } else {
+        act = Math.sin((step * 0.5) + layerIdx + nodeIdx) * 0.5 + 0.5;
+      }
     } else {
       const cycle = step % (layers.length * 15 + 20);
       const distance = Math.abs(cycle - layerIdx * 15);
@@ -115,6 +162,7 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
           isPlaying={isPlaying}
           step={step}
           stride={hyperparams.stride || 1}
+          onAskTutor={onAskTutor}
         />
       </div>
 
@@ -140,10 +188,18 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
           {layers.map((layer, lIdx) => (
             <React.Fragment key={layer.id}>
               <div className="flex flex-col items-center gap-4 relative z-10 hover:z-50">
-                <LayerTooltip 
+                <LayerTooltip
                   label={layer.label}
                   description={getArchitectureTooltip('CNN', layer.label)}
                   position={lIdx === 0 ? 'left' : lIdx >= layers.length - 2 ? 'right' : 'center'}
+                  onAskTutor={
+                    onAskTutor
+                      ? () =>
+                          onAskTutor(
+                            `Explain the "${layer.label}" stage in this CNN pipeline on "${selectedSample.name}" (convLayers=${convLayersCount}, pooling=${poolingType}, stride=${hyperparams.stride || 1}, mode=${mode}).`
+                          )
+                      : undefined
+                  }
                 />
                 
                 {layer.type === '2d' || layer.type === 'conv' || layer.type === 'pool' ? (
@@ -285,24 +341,30 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
           ))}
         </div>
 
-        {/* Failure Mode Diagnostics Probes */}
-        {hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train' && (
-          <div className="absolute bottom-3 left-4 z-10 bg-slate-950/90 border border-rose-500/50 rounded-lg px-3 py-1.5 shadow-lg flex items-center gap-3">
-            <span className="text-[11px] font-bold text-rose-400 font-mono">CONV1 GRADIENT</span>
-            <span className="text-xs text-slate-200 font-mono">
-              {(0.00000001 + Math.random() * 0.00000001).toExponential(2)}
-            </span>
-          </div>
-        )}
+        {/* Failure Mode Diagnostics Probes (from recorded layerStats) */}
+        {hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train' && layerStats && layerStats.length > 0 && (() => {
+          const first = layerStats[0];
+          const val = step > 0 ? first.gradNorm : undefined;
+          const display = val === undefined || !Number.isFinite(val) ? '?' : val === 0 ? '0' : Math.abs(val) < 1e-3 ? val.toExponential(2) : val.toFixed(4);
+          return (
+            <div className="absolute bottom-3 left-4 z-10 bg-slate-950/90 border border-rose-500/50 rounded-lg px-3 py-1.5 shadow-lg flex items-center gap-3">
+              <span className="text-xs font-bold text-rose-400 font-mono">{first.name.toUpperCase()} GRADIENT</span>
+              <span className="text-xs text-slate-200 font-mono tabular-nums">{display}</span>
+            </div>
+          );
+        })()}
         
-        {hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train' && (
-          <div className="absolute bottom-3 right-4 z-10 bg-slate-950/90 border border-rose-500/50 rounded-lg px-3 py-1.5 shadow-lg flex items-center gap-3">
-            <span className="text-[11px] font-bold text-rose-400 font-mono">POOL GRADIENT</span>
-            <span className="text-xs text-slate-200 font-mono">
-              {step < 5 ? (0.5 * step).toFixed(2) : step < 10 ? (Math.pow(2, step-5)).toFixed(1) : step < 15 ? (Math.pow(10, step-8)).toFixed(0) : "NaN"}
-            </span>
-          </div>
-        )}
+        {hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train' && layerStats && layerStats.length > 0 && (() => {
+          const stat = layerStats[Math.min(1, layerStats.length - 1)];
+          const val = step > 0 ? stat.gradNorm : undefined;
+          const display = val === undefined || !Number.isFinite(val) ? (step > 0 ? 'NaN' : '?') : (Math.abs(val) >= 1e3 || (val !== 0 && Math.abs(val) < 1e-3)) ? val.toExponential(2) : val.toFixed(3);
+          return (
+            <div className="absolute bottom-3 right-4 z-10 bg-slate-950/90 border border-rose-500/50 rounded-lg px-3 py-1.5 shadow-lg flex items-center gap-3">
+              <span className="text-xs font-bold text-rose-400 font-mono">{stat.name.toUpperCase()} GRADIENT</span>
+              <span className="text-xs text-slate-200 font-mono tabular-nums">{display}</span>
+            </div>
+          );
+        })()}
       </div>
 
     </div>
