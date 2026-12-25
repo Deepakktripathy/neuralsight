@@ -367,14 +367,25 @@ export function buildSystemInstruction(
     .map(([k, v]) => `${k}=${String(v)}`)
     .join(', ');
 
+  const isRegressionContext =
+    context.useCase === 'Regression' ||
+    context.dataSource === 'Boston Housing (Regression)' ||
+    context.dataSource === 'Stock Price History';
+
   const metricsLine = context.latestMetrics
-    ? `Latest Metrics (step ${context.latestMetrics.step}): loss=${formatMetric(context.latestMetrics.loss)}, accuracy=${formatPercent(context.latestMetrics.accuracy)}${
+    ? `Latest Metrics (step ${context.latestMetrics.step}): loss=${formatMetric(context.latestMetrics.loss)}, ${
+        isRegressionContext
+          ? `r2=${formatMetric(context.latestMetrics.accuracy)}`
+          : `accuracy=${formatPercent(context.latestMetrics.accuracy)}`
+      }${
         context.latestMetrics.valLoss !== undefined
           ? `, valLoss=${formatMetric(context.latestMetrics.valLoss)}`
           : ''
       }${
         context.latestMetrics.valAccuracy !== undefined
-          ? `, valAccuracy=${formatPercent(context.latestMetrics.valAccuracy)}`
+          ? isRegressionContext
+            ? `, valR2=${formatMetric(context.latestMetrics.valAccuracy)}`
+            : `, valAccuracy=${formatPercent(context.latestMetrics.valAccuracy)}`
           : ''
       }`
     : 'Latest Metrics: simulation at initial state (step 0)';
