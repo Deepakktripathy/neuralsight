@@ -180,12 +180,38 @@ function runTests() {
   assert.equal(ep0Weights[0].gradNorm, undefined);
   assert.ok(typeof ep1Weights[0].gradNorm === 'number' && ep1Weights[0].gradNorm > 0);
 
-  // 6. Verify all 84 traces exist 1:1 on disk and pass P0b + dataset parity checks
+  // 6. Verify all 771 traces exist 1:1 on disk and pass P0b + dataset parity checks
   const entries = Object.values(TRACE_INDEX);
   for (const entry of entries) {
     const tr = readEmittedTrace(entry.runId);
     assert.equal(tr.metrics.length, tr.epochsRecorded + 1, `Missing metrics in ${entry.runId}`);
     assert.equal(tr.weights.length, tr.epochsRecorded + 1, `Missing weights in ${entry.runId}`);
+  }
+
+  // 6b. Verify all 771 probe JSONs exist 1:1 on disk with matching runId and epoch/episode payloads
+  const probeDir = path.resolve(process.cwd(), 'public/traces/probes');
+  const probeFiles = fs.readdirSync(probeDir).filter((f) => f.endsWith('.json'));
+  assert.equal(probeFiles.length, entries.length, 'Expected one probe JSON per trace entry');
+  for (const entry of entries) {
+    const probePath = path.join(probeDir, `${entry.runId}.json`);
+    assert.ok(fs.existsSync(probePath), `Missing probe JSON for ${entry.runId}`);
+    const probe = JSON.parse(fs.readFileSync(probePath, 'utf-8')) as {
+      runId?: string;
+      epochs?: unknown[];
+      episodes?: unknown[];
+    };
+    assert.equal(probe.runId, entry.runId, `Probe runId mismatch in ${entry.runId}`);
+    if (entry.arch === 'DQN') {
+      assert.ok(
+        Array.isArray(probe.episodes) && probe.episodes.length > 0,
+        `Missing DQN episodes in probe ${entry.runId}`
+      );
+    } else {
+      assert.ok(
+        Array.isArray(probe.epochs) && probe.epochs.length > 0,
+        `Missing probe epochs in ${entry.runId}`
+      );
+    }
   }
 
   for (const bs of [32, 64, 128]) {

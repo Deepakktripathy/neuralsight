@@ -7,6 +7,8 @@ import { DQNNetworkView } from './dqn/DQNNetworkView';
 import { DQNReplayBuffer } from './dqn/DQNReplayBuffer';
 import { DQNMathModal } from './dqn/DQNMathModal';
 import type { MetricPoint } from '../MetricsChart';
+import type { DQNProbeData } from '../../lib/traceStore';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
 import { Database, Gamepad2, Zap, MessageSquare } from 'lucide-react';
 
 interface RLVisualizerProps {
@@ -15,6 +17,7 @@ interface RLVisualizerProps {
   mode: Mode;
   dataSource?: DataSource;
   latestMetrics?: MetricPoint;
+  probeData?: DQNProbeData | null;
   isSpotlightOpen?: boolean;
   onAskTutor?: (prompt: string) => void;
 }
@@ -27,6 +30,7 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
   mode,
   dataSource = 'Gridworld Maze',
   latestMetrics,
+  probeData,
   isSpotlightOpen = false,
   onAskTutor,
 }) => {
@@ -47,9 +51,30 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
   const explorationSchedule = hyperparams.dqnExplorationSchedule || 'Standard';
   const discountFactor = hyperparams.dqnDiscountFactor ?? 0.90;
 
-  // Exploration rate epsilon: use real trace epsilon during Train playback when matched
+  const activeProbeEp = useMemo(() => {
+    if (mode !== 'Train' || !probeData || probeData.episodes.length === 0) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    const idx = Math.max(0, Math.min(probeData.episodes.length - 1, ep));
+    return probeData.episodes[idx];
+  }, [mode, probeData, step]);
+
+  const activeProbeStepIdx = useMemo(() => {
+    if (!activeProbeEp || activeProbeEp.steps.length === 0) return 0;
+    const tick = step % TICKS_PER_EPOCH;
+    return Math.min(activeProbeEp.steps.length - 1, tick);
+  }, [activeProbeEp, step]);
+
+  const activeProbeStep =
+    activeProbeEp && activeProbeEp.steps.length > 0
+      ? activeProbeEp.steps[activeProbeStepIdx]
+      : null;
+
+  // Exploration rate epsilon: use real trace/probe epsilon during Train playback when matched
   const epsilon = useMemo(() => {
     if (mode === 'Inference') return 0.0; // pure greedy exploitation in inference
+    if (activeProbeEp && typeof activeProbeEp.eps === 'number' && Number.isFinite(activeProbeEp.eps)) {
+      return Math.max(0, Math.min(1, activeProbeEp.eps));
+    }
     if (
       mode === 'Train' &&
       latestMetrics &&
@@ -64,7 +89,7 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
     const decayDivisor = explorationSchedule === 'Fast (Greedy)' ? 40 : (explorationSchedule === 'High Exploration' ? 240 : 120);
     const minEpsilon = explorationSchedule === 'High Exploration' ? 0.20 : 0.05;
     return Math.max(minEpsilon, 1.0 - (step / decayDivisor));
-  }, [mode, isPoorExploration, latestMetrics, step, explorationSchedule]);
+  }, [mode, isPoorExploration, activeProbeEp, latestMetrics, step, explorationSchedule]);
 
   // Environment-specific state and dynamics
   const envType = dataSource?.includes('CartPole')
@@ -93,7 +118,13 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
   const activeGridPath = isPoorExploration ? stuckGridPath : normalGridPath;
   const gridCycle = step % (activeGridPath.length + (isPoorExploration ? 0 : 4));
   const currentGridIdx = Math.min(activeGridPath.length - 1, gridCycle);
-  const agentPos = activeGridPath[currentGridIdx];
+  const agentPos =
+    envType === 'gridworld' &&
+    activeProbeStep &&
+    typeof activeProbeStep.x === 'number' &&
+    typeof activeProbeStep.y === 'number'
+      ? { x: activeProbeStep.x, y: activeProbeStep.y }
+      : activeGridPath[currentGridIdx];
   const nextGridPos = activeGridPath[Math.min(activeGridPath.length - 1, currentGridIdx + 1)];
 
   // Actions for current environment
@@ -105,6 +136,9 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
 
   // Current action selection
   const selectedAction = useMemo(() => {
+    if (activeProbeStep && actions[activeProbeStep.a]) {
+      return actions[activeProbeStep.a];
+    }
     if (envType === 'cartpole') {
       return step % 3 === 0 ? 'LEFT' : 'RIGHT';
     }
@@ -120,17 +154,30 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
     if (dy > 0) return 'DOWN';
     if (dy < 0) return 'UP';
     return 'RIGHT';
-  }, [envType, nextGridPos, agentPos, step]);
+  }, [activeProbeStep, actions, envType, nextGridPos, agentPos, step]);
 
   // Dice roll for exploration vs exploitation
   const isExploring = useMemo(() => {
+    if (activeProbeStep) return activeProbeStep.exploring;
     if (epsilon <= 0) return false;
     const pseudoRandom = ((step * 17) % 100) / 100;
     return pseudoRandom < epsilon;
-  }, [step, epsilon]);
+  }, [activeProbeStep, step, epsilon]);
 
-  // Simulated Q-Values for available actions
+  // Real Kaggle Q-Values when available; procedural fallback otherwise
   const qValues = useMemo(() => {
+    if (activeProbeStep && activeProbeStep.q.length === actions.length) {
+      let maxIdx = 0;
+      for (let i = 1; i < activeProbeStep.q.length; i++) {
+        if (activeProbeStep.q[i] > activeProbeStep.q[maxIdx]) maxIdx = i;
+      }
+      return actions.map((act, idx) => ({
+        action: act,
+        value: activeProbeStep.q[idx],
+        isGreedy: idx === maxIdx,
+        isChosen: idx === activeProbeStep.a,
+      }));
+    }
     return actions.map((act, idx) => {
       const isGreedy = act === selectedAction;
       let baseVal = 0.35 + ((step * 7 + idx * 13) % 40) / 100;
@@ -143,11 +190,19 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
         isChosen: isExploring ? (idx === (step % actions.length)) : isGreedy
       };
     });
-  }, [actions, selectedAction, isPoorExploration, isExploring, step]);
+  }, [activeProbeStep, actions, selectedAction, isPoorExploration, isExploring, step]);
 
   // State Vector representations
   const stateVector = useMemo(() => {
     if (envType === 'cartpole') {
+      if (activeProbeStep && activeProbeStep.s.length >= 4) {
+        return [
+          { label: 'Cart Pos (x)', value: activeProbeStep.s[0] },
+          { label: 'Cart Vel (ẋ)', value: activeProbeStep.s[1] },
+          { label: 'Pole Angle (θ)', value: activeProbeStep.s[2] },
+          { label: 'Angle Vel (θ̇)', value: activeProbeStep.s[3] },
+        ];
+      }
       const epStep = step % 160;
       const x = Math.sin(epStep * 0.15) * 1.1;
       const v = Math.cos(epStep * 0.15) * 0.25;
@@ -161,11 +216,27 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
       ];
     }
     if (envType === 'market') {
+      if (activeProbeStep && activeProbeStep.s.length >= 4) {
+        return [
+          { label: 'Price Mom.', value: activeProbeStep.s[0] },
+          { label: 'RSI / 100', value: activeProbeStep.s[1] },
+          { label: 'Holdings', value: activeProbeStep.s[2] },
+          { label: 'MACD Signal', value: activeProbeStep.s[3] },
+        ];
+      }
       return [
         { label: 'Price Mom.', value: 0.42 },
         { label: 'RSI / 100', value: 0.58 },
         { label: 'Holdings', value: 0.50 },
         { label: 'MACD Signal', value: 0.18 }
+      ];
+    }
+    if (activeProbeStep && activeProbeStep.s.length >= 4) {
+      return [
+        { label: 'Agent X', value: activeProbeStep.s[0] },
+        { label: 'Agent Y', value: activeProbeStep.s[1] },
+        { label: 'Target ΔX', value: activeProbeStep.s[2] },
+        { label: 'Target ΔY', value: activeProbeStep.s[3] },
       ];
     }
     return [
@@ -174,16 +245,17 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
       { label: 'Target ΔX', value: (targetX - agentPos.x) / gridSize },
       { label: 'Target ΔY', value: (targetY - agentPos.y) / gridSize }
     ];
-  }, [envType, agentPos, step, targetX, targetY, gridSize]);
+  }, [activeProbeStep, envType, agentPos, step, targetX, targetY, gridSize]);
 
   // Current Reward calculation
   const reward = useMemo(() => {
+    if (activeProbeStep) return activeProbeStep.r;
     if (envType === 'cartpole') return 1.0;
     if (envType === 'market') return selectedAction === 'BUY' ? 0.75 : 0.05;
     if (agentPos.x === targetX && agentPos.y === targetY) return 1.0;
     if ((agentPos.x === 3 && agentPos.y === 2) || (agentPos.x === 4 && agentPos.y === 1)) return -0.5;
     return -0.01;
-  }, [envType, agentPos, targetX, targetY, selectedAction]);
+  }, [activeProbeStep, envType, agentPos, targetX, targetY, selectedAction]);
 
   const stateDesc = envType === 'cartpole' 
     ? `x=${stateVector[0].value.toFixed(1)}, θ=${(stateVector[2].value * 12).toFixed(1)}°`
@@ -279,12 +351,19 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
                   step={step}
                   selectedAction={selectedAction}
                   isPoorExploration={isPoorExploration}
+                  realStep={
+                    activeProbeStep
+                      ? { s: activeProbeStep.s, done: activeProbeStep.done, stepInEp: activeProbeStepIdx }
+                      : null
+                  }
                 />
               ) : envType === 'market' ? (
                 <DQNMarketTrading
                   step={step}
                   selectedAction={selectedAction}
                   isPoorExploration={isPoorExploration}
+                  realSteps={activeProbeEp?.steps ?? null}
+                  realStepIdx={activeProbeStepIdx}
                 />
               ) : (
                 <DQNGridworld
@@ -298,6 +377,8 @@ export const RLVisualizer: React.FC<RLVisualizerProps> = ({
                   onSelectCell={(x, y) => setSelectedCell({ x, y })}
                   selectedCell={selectedCell}
                   gamma={discountFactor}
+                  valueGrid={activeProbeEp?.valueGrid ?? null}
+                  policyGrid={activeProbeEp?.policyGrid ?? null}
                 />
               )}
             </div>

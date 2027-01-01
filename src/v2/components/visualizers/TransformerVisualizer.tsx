@@ -6,6 +6,8 @@ import { TransformerDataIngestion } from './TransformerDataIngestion';
 import { TransformerConceptA } from './TransformerConceptA';
 import { TransformerConceptB } from './TransformerConceptB';
 import type { TraceLayerStat } from '../../lib/traceConfig';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
+import type { TransformerProbeData } from '../../lib/traceStore';
 import { LayerStatsStrip } from './LayerStatsStrip';
 import { TransformerGuideModal } from './TransformerGuideModal';
 import { Compass, Layers, BookOpen } from 'lucide-react';
@@ -16,6 +18,7 @@ interface TransformerVisualizerProps {
   mode: Mode;
   dataSource: DataSource;
   layerStats?: TraceLayerStat[];
+  probeData?: TransformerProbeData | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -27,6 +30,7 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
   mode, 
   dataSource,
   layerStats,
+  probeData,
   onAskTutor,
 }) => {
   const [selectedPromptIdx, setSelectedPromptIdx] = useState(0);
@@ -57,11 +61,21 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
   const isGeneratingCycle = mode === 'Inference' && dataSource === 'Text Prompt';
   
   const tokens = useMemo(() => {
+    if (mode === 'Train' && probeData && probeData.tokens.length > 0) {
+      return probeData.tokens;
+    }
     if (isGeneratingCycle && activePrompt) {
       return [...baseTokens, activePrompt.next];
     }
     return baseTokens;
-  }, [baseTokens, isGeneratingCycle, activePrompt]);
+  }, [baseTokens, isGeneratingCycle, activePrompt, mode, probeData]);
+
+  const activeProbeEpoch = useMemo(() => {
+    if (mode !== 'Train' || !probeData || probeData.epochs.length === 0) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    const idx = Math.max(0, Math.min(probeData.epochs.length - 1, ep));
+    return probeData.epochs[idx];
+  }, [mode, probeData, step]);
 
   return (
     <div className="w-full min-h-full flex flex-col items-center justify-start p-4 relative bg-slate-950 gap-6 pb-28">
@@ -174,6 +188,7 @@ export const TransformerVisualizer: React.FC<TransformerVisualizerProps> = ({
                 failureMode={hyperparams.failureMode}
                 dataSource={dataSource}
                 attentionHeads={hyperparams.attentionHeads || 2}
+                probeHeads={activeProbeEpoch?.heads ?? null}
                 onAskTutor={onAskTutor}
               />
             </motion.div>

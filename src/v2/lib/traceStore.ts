@@ -11,8 +11,121 @@ import {
   TraceLayerStat,
 } from './traceConfig';
 
+export interface TransformerProbeHead {
+  q: number[][];
+  k: number[][];
+  v: number[][];
+  attn: number[][];
+}
+
+export interface TransformerProbeData {
+  runId: string;
+  tokens: string[];
+  d_k: number;
+  epochs: { epoch: number; heads: TransformerProbeHead[] }[];
+}
+
+export interface DQNProbeStep {
+  s: number[];
+  q: number[];
+  a: number;
+  r: number;
+  exploring: boolean;
+  done: boolean;
+  x?: number;
+  y?: number;
+  price?: number;
+  ma?: number;
+  cash?: number;
+  shares?: number;
+  portfolio?: number;
+}
+
+export interface DQNProbeEpisode {
+  episode: number;
+  eps: number;
+  steps: DQNProbeStep[];
+  valueGrid?: number[][];
+  policyGrid?: number[][];
+}
+
+export interface DQNProbeData {
+  runId: string;
+  env: 'cartpole' | 'gridworld' | 'market';
+  episodes: DQNProbeEpisode[];
+}
+
+export interface CNNProbeData {
+  runId: string;
+  probeInput: number[][];
+  epochs: {
+    epoch: number;
+    logits: number[];
+    probs: number[];
+    targetClass: number;
+    featureMaps: number[][][];
+    layerMeanActs: number[];
+  }[];
+}
+
+export interface MLPProbeData {
+  runId: string;
+  mode: 'classification' | 'regression';
+  epochs: {
+    epoch: number;
+    sampleActivations: number[][];
+    biases: number[][];
+    boundaryGrid: number[][];
+  }[];
+}
+
+export interface RNNProbeData {
+  runId: string;
+  tokens: string[];
+  epochs: {
+    epoch: number;
+    hiddenStates: number[][];
+    cellStates: number[][] | null;
+    gradNormByStep: number[];
+    prediction: string | number;
+  }[];
+}
+
+export interface GANProbeData {
+  runId: string;
+  fixedSeeds: number[];
+  epochs: {
+    epoch: number;
+    gLoss: number;
+    dLoss: number;
+    dRealAcc: number;
+    dFakeAcc: number;
+    dScores: number[];
+    samples: (number[][] | number[][][])[];
+  }[];
+}
+
+export type TraceProbeData =
+  | TransformerProbeData
+  | DQNProbeData
+  | CNNProbeData
+  | MLPProbeData
+  | RNNProbeData
+  | GANProbeData;
+
 const traceCache = new Map<string, RuntimeTrace>();
 const inflightCache = new Map<string, Promise<RuntimeTrace | null>>();
+const probeCache = new Map<string, TraceProbeData>();
+const probeInflightCache = new Map<string, Promise<TraceProbeData | null>>();
+
+function resolvePublicAssetUrl(relPath: string): string {
+  const base =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${relPath.replace(/^\/+/, '')}`;
+}
 
 export interface TraceLookupResult {
   hash: string;
@@ -127,12 +240,7 @@ export async function loadTraceByEntry(entry: TraceIndexEntry): Promise<RuntimeT
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const base =
-            (typeof import.meta !== 'undefined' &&
-              (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
-            '/';
-          const normalizedBase = base.endsWith('/') ? base : `${base}/`;
-          const traceUrl = `${normalizedBase}${entry.file.replace(/^\/+/, '')}`;
+          const traceUrl = resolvePublicAssetUrl(entry.file);
           const res = await fetch(traceUrl);
           if (res.ok) {
             const data = (await res.json()) as RuntimeTrace;
@@ -156,6 +264,46 @@ export async function loadTraceByEntry(entry: TraceIndexEntry): Promise<RuntimeT
   })();
 
   inflightCache.set(entry.runId, promise);
+  return promise;
+}
+
+export function getCachedProbe<T extends TraceProbeData = TraceProbeData>(runId: string): T | null {
+  return (probeCache.get(runId) as T) ?? null;
+}
+
+export async function loadProbeByEntry(entry: TraceIndexEntry): Promise<TraceProbeData | null> {
+  const cached = probeCache.get(entry.runId);
+  if (cached) return cached;
+
+  const existing = probeInflightCache.get(entry.runId);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    try {
+      const probeUrl = resolvePublicAssetUrl(`traces/probes/${entry.runId}.json`);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(probeUrl);
+          if (res.ok) {
+            const data = (await res.json()) as TraceProbeData;
+            if (!data || typeof data.runId !== 'string') return null;
+            probeCache.set(entry.runId, data);
+            return data;
+          }
+        } catch {
+          // retry once on transient error
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      return null;
+    } finally {
+      probeInflightCache.delete(entry.runId);
+    }
+  })();
+
+  probeInflightCache.set(entry.runId, promise);
   return promise;
 }
 

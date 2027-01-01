@@ -31,7 +31,7 @@ An interactive, browser-native deep learning simulator and visual mental-model s
 **NeuralSight** bridges the gap between abstract deep learning equations and opaque framework calls like `loss.backward()`:
 
 * **Interactive Architecture Microscopes:** Inspect forward activations, 2D sliding kernels, multi-head self-attention matrices, Q-value gridworlds, recurrent unrolling, and dense MLP graphs in real time.
-* **Real Recorded Training Traces (P0–P8):** Metrics and per-layer weight/gradient norms (`‖W‖` / `‖∇‖`) play back from 771 validated training runs lazy-loaded from `public/traces/` with automatic control snapping so hyperparameter changes always stay on real runs.
+* **Real Recorded Training Traces & Probes (P0–P8):** Metrics, per-layer weight/gradient norms (`‖W‖` / `‖∇‖`), and internal layer probes (attention heads, Q-value rollouts, CNN activations, MLP states, RNN hidden/gradient states, and GAN generated samples) play back from 771 validated training runs lazy-loaded from `public/traces/` and `public/traces/probes/` with automatic control snapping so hyperparameter changes always stay on real runs.
 * **Failure Mode Preset Toggles:** Trigger textbook pathologies (Exploding/Vanishing Gradients, Overfitting, Mode Collapse, Discriminator Overpowering, Attention Collapse, Poor Exploration) via one-click auto-play preset toggles backed by real failure-mode runs.
 * **Embedded AI Tutor:** Ask any ML/DL/math question—or troubleshoot your active training curve—inside a streaming side drawer grounded in your live run state.
 
@@ -42,7 +42,7 @@ An interactive, browser-native deep learning simulator and visual mental-model s
 | What It **IS** | What It **IS NOT** |
 | :--- | :--- |
 | ✅ **An interactive visual mental model** for building intuition on neural network dynamics. | ❌ **A distributed training cluster** for fitting multi-billion-parameter production models. |
-| ✅ **A recorded-trace playback sandbox** showing real loss, accuracy/R²/reward, and per-layer weight & gradient norms across 771 runs. | ❌ **A live GPU trainer** running backward passes in your browser. |
+| ✅ **A recorded-trace playback sandbox** with 771 runs and per-layer probes across all 6 trainable architectures. | ❌ **A live GPU trainer** running backward passes in your browser. |
 | ✅ **A failure-mode diagnostic sandbox** for testing Mode Collapse, Vanishing/Exploding Gradients, and Overfitting. | ❌ **A replacement benchmark** for PyTorch, TensorFlow, or TensorRT runtime profiling. |
 | ✅ **A guided learning environment** combining visual canvases, KaTeX math docs, spotlight tours, and an AI Tutor. | ❌ **A pure toy UI**—visualizations reflect authentic mathematical properties and tensor shapes. |
 
@@ -210,7 +210,17 @@ Click **`Code`** in the Studio header to generate runnable Python training scrip
    ```
    Open `http://localhost:3000` in your browser.
 
-4. **Verify recorded traces and evaluate the AI Tutor router:**
+4. **Recorded traces & probe scripts (optional):**
+   Generated trace and probe JSONs live in `public/traces/` and `public/traces/probes/` (771 runs across CNN, Standard NN, RNN, Transformer, GAN, and DQN).
+   To regenerate the full set of real PyTorch probe archives, run the self-contained scripts in `scripts/`:
+   * `scripts/kaggle_cnn_probes.py`
+   * `scripts/kaggle_mlp_probes.py`
+   * `scripts/kaggle_rnn_probes.py`
+   * `scripts/kaggle_transformer_probes.py`
+   * `scripts/kaggle_gan_probes.py`
+   * `scripts/kaggle_dqn_probes.py`
+
+   To verify recorded traces or evaluate the AI Tutor router:
    ```bash
    npx tsx scripts/test-traces.ts
    npm run eval:router

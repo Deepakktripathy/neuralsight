@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Sparkles, Eye, Layers, Compass, AlertTriangle, MessageSquare } from 'lucide-react';
 import { Mode, FailureMode } from '../../types';
 import { MathFormula } from '../MathFormula';
+import type { TransformerProbeHead } from '../../lib/traceStore';
 
 interface TransformerConceptAProps {
   tokens: string[];
@@ -11,6 +12,7 @@ interface TransformerConceptAProps {
   failureMode?: FailureMode;
   dataSource?: string;
   attentionHeads?: 1 | 2 | 4;
+  probeHeads?: TransformerProbeHead[] | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -23,6 +25,7 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
   step,
   failureMode,
   attentionHeads = 2,
+  probeHeads,
   onAskTutor,
 }) => {
   const [activeHead, setActiveHead] = useState<HeadType>('sentiment');
@@ -50,9 +53,21 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
 
   const N = tokens.length;
   const d_k = 4; // Embedding dimension for visualization
+  const activeHeadIdx = Math.max(0, availableHeads.findIndex((h) => h.id === activeHead));
+  const recordedHead =
+    mode === 'Train' && probeHeads && probeHeads.length > 0
+      ? probeHeads[Math.min(activeHeadIdx, probeHeads.length - 1)]
+      : null;
 
-  // Simulated Q, K, V vectors per token and head with semantic differentiation and training step progression
+  // Use real recorded Q, K, V vectors when available; keep procedural fallback for Inference/custom prompts
   const vectors = useMemo(() => {
+    if (recordedHead && recordedHead.q.length === N) {
+      return tokens.map((_, i) => ({
+        q: recordedHead.q[i],
+        k: recordedHead.k[i],
+        v: recordedHead.v[i],
+      }));
+    }
     // Seed at 0.55 so step 0 already demonstrates clear semantic structure, sharpening to 1.0 by step 45
     const trainProgress = mode === 'Train' ? Math.min(1, 0.55 + (step / 45) * 0.45) : 1.0;
     const stepJitter = mode === 'Train' && step > 0 ? ((step % 7) - 3) * 0.015 : 0;
@@ -118,10 +133,13 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
 
       return { q, k, v };
     });
-  }, [tokens, activeHead, N, step, mode]);
+  }, [tokens, activeHead, N, step, mode, recordedHead]);
 
-  // Compute N x N attention matrix with dynamic temperature and training progression
+  // Compute N x N attention matrix with recorded Kaggle probe weights when available
   const attentionMatrix = useMemo(() => {
+    if (recordedHead && recordedHead.attn.length === N) {
+      return recordedHead.attn;
+    }
     if (failureMode === 'Attention Collapse' && mode === 'Train') {
       // Uniform collapsed weights (1/N)
       const uniform = 1 / N;
@@ -159,7 +177,7 @@ export const TransformerConceptA: React.FC<TransformerConceptAProps> = ({
       matrix.push(normalized);
     }
     return matrix;
-  }, [vectors, N, failureMode, mode, step]);
+  }, [vectors, N, failureMode, mode, step, recordedHead]);
 
   // Active cell info for explanation
   const activeCellData = useMemo(() => {

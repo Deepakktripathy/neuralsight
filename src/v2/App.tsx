@@ -35,12 +35,21 @@ import {
 } from './lib/traceConfig';
 import {
   buildTraceSeriesUpToStep,
+  CNNProbeData,
+  DQNProbeData,
+  GANProbeData,
+  getCachedProbe,
   getCachedTrace,
   interpolateLayerStats,
   interpolateTracePoint,
+  loadProbeByEntry,
   loadTraceByEntry,
+  MLPProbeData,
   resolveTraceEntry,
+  RNNProbeData,
   snapHyperparamsToRecordedTrace,
+  TraceProbeData,
+  TransformerProbeData,
 } from './lib/traceStore';
 import {
   DropdownMenu,
@@ -254,6 +263,9 @@ export default function App() {
   const [activeTrace, setActiveTrace] = useState<RuntimeTrace | null>(() =>
     activeTraceMatch.entry ? getCachedTrace(activeTraceMatch.entry.runId) : null
   );
+  const [activeProbe, setActiveProbe] = useState<TraceProbeData | null>(() =>
+    activeTraceMatch.entry ? getCachedProbe(activeTraceMatch.entry.runId) : null
+  );
   const [traceLoadState, setTraceLoadState] = useState<'idle' | 'loading' | 'loaded' | 'error'>(() => {
     if (!activeTraceMatch.entry) {
       return architecture === 'Custom Model' || dataSource === 'Text Prompt' ? 'idle' : 'error';
@@ -289,6 +301,12 @@ export default function App() {
 
   const matchedTrace =
     activeTrace && activeTrace.runId === activeTraceMatch.entry?.runId ? activeTrace : null;
+  const matchedProbe =
+    traceLoadState === 'loaded' &&
+    activeProbe &&
+    activeProbe.runId === activeTraceMatch.entry?.runId
+      ? activeProbe
+      : null;
 
   const effectiveMaxEpochs = React.useMemo(() => {
     const spec = getDatasetEpochSpec(dataSource, architecture);
@@ -307,6 +325,7 @@ export default function App() {
     const entry = activeTraceMatch.entry;
     if (!entry) {
       setActiveTrace(null);
+      setActiveProbe(null);
       setTraceLoadState(
         architecture === 'Custom Model' || dataSource === 'Text Prompt' ? 'idle' : 'error'
       );
@@ -317,17 +336,28 @@ export default function App() {
     if (cached) {
       setActiveTrace(cached);
       setTraceLoadState('loaded');
-      return;
+    } else {
+      setActiveTrace(null);
+      setTraceLoadState('loading');
+      void loadTraceByEntry(entry).then((loaded) => {
+        if (!cancelled) {
+          setActiveTrace(loaded);
+          setTraceLoadState(loaded ? 'loaded' : 'error');
+        }
+      });
     }
 
-    setActiveTrace(null);
-    setTraceLoadState('loading');
-    void loadTraceByEntry(entry).then((loaded) => {
-      if (!cancelled) {
-        setActiveTrace(loaded);
-        setTraceLoadState(loaded ? 'loaded' : 'error');
-      }
-    });
+    const cachedProbe = getCachedProbe(entry.runId);
+    if (cachedProbe) {
+      setActiveProbe(cachedProbe);
+    } else {
+      setActiveProbe(null);
+      void loadProbeByEntry(entry).then((loaded) => {
+        if (!cancelled) {
+          setActiveProbe(loaded);
+        }
+      });
+    }
 
     return () => {
       cancelled = true;
@@ -512,6 +542,7 @@ export default function App() {
             isPlaying={isPlaying}
             layerStats={activeLayerStats}
             latestMetrics={latestMetricPoint}
+            probeData={mode === 'Train' ? (matchedProbe as CNNProbeData | null) : null}
             onAskTutor={handleAskTutor}
           />
         );
@@ -524,6 +555,7 @@ export default function App() {
             dataSource={dataSource}
             isPlaying={isPlaying}
             layerStats={activeLayerStats}
+            probeData={mode === 'Train' ? (matchedProbe as TransformerProbeData | null) : null}
             onAskTutor={handleAskTutor}
           />
         );
@@ -535,6 +567,7 @@ export default function App() {
             mode={mode}
             dataSource={dataSource}
             latestMetrics={latestMetricPoint}
+            probeData={mode === 'Train' ? (matchedProbe as DQNProbeData | null) : null}
             isSpotlightOpen={activeSpotlightArch !== null}
             onAskTutor={handleAskTutor}
           />
@@ -548,6 +581,7 @@ export default function App() {
             useCase={useCase}
             dataSource={dataSource}
             layerStats={activeLayerStats}
+            probeData={mode === 'Train' ? (matchedProbe as MLPProbeData | null) : null}
             onAskTutor={handleAskTutor}
           />
         );
@@ -560,6 +594,7 @@ export default function App() {
             useCase={useCase}
             dataSource={dataSource}
             latestMetrics={latestMetricPoint}
+            probeData={mode === 'Train' ? (matchedProbe as GANProbeData | null) : null}
             onAskTutor={handleAskTutor}
           />
         );
@@ -571,6 +606,7 @@ export default function App() {
             mode={mode}
             dataSource={dataSource}
             layerStats={activeLayerStats}
+            probeData={mode === 'Train' ? (matchedProbe as RNNProbeData | null) : null}
             onAskTutor={handleAskTutor}
           />
         );

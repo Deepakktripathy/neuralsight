@@ -13,6 +13,8 @@ interface DQNGridworldProps {
   onSelectCell?: (x: number, y: number) => void;
   selectedCell?: { x: number; y: number } | null;
   gamma?: number;
+  valueGrid?: number[][] | null;
+  policyGrid?: number[][] | null;
 }
 
 export const DQNGridworld: React.FC<DQNGridworldProps> = ({
@@ -24,7 +26,9 @@ export const DQNGridworld: React.FC<DQNGridworldProps> = ({
   isPoorExploration,
   onSelectCell,
   selectedCell,
-  gamma = 0.90
+  gamma = 0.90,
+  valueGrid,
+  policyGrid,
 }) => {
   const [displayMode, setDisplayMode] = useState<'policy' | 'heatmap'>('policy');
 
@@ -44,6 +48,9 @@ export const DQNGridworld: React.FC<DQNGridworldProps> = ({
     if (x === targetX && y === targetY) return 1.0;
     if (isHazard(x, y)) return -0.4;
 
+    if (valueGrid && valueGrid[y] && typeof valueGrid[y][x] === 'number') {
+      return Math.max(0.02, Math.min(1, valueGrid[y][x]));
+    }
     const manhattanDist = Math.abs(targetX - x) + Math.abs(targetY - y);
     if (isPoorExploration) {
       // In poor exploration, only start region learned anything; rest is zero
@@ -61,6 +68,11 @@ export const DQNGridworld: React.FC<DQNGridworldProps> = ({
   const getPolicyDirection = (x: number, y: number): 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'GOAL' | 'WALL' => {
     if (isWall(x, y)) return 'WALL';
     if (x === targetX && y === targetY) return 'GOAL';
+
+    if (policyGrid && policyGrid[y] && typeof policyGrid[y][x] === 'number' && policyGrid[y][x] >= 0) {
+      const dirs: ('UP' | 'DOWN' | 'LEFT' | 'RIGHT')[] = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
+      return dirs[policyGrid[y][x]] ?? 'RIGHT';
+    }
 
     if (isPoorExploration) {
       if (x === 0 && y === 0) return 'RIGHT';

@@ -6,6 +6,8 @@ import { getArchitectureTooltip } from '../../utils/tooltips';
 import { CNNUnifiedConvolution } from './CNNUnifiedConvolution';
 import { CNN_SAMPLES_BY_DATASET, CNNSampleImage } from './cnnSamples';
 import type { TraceLayerStat } from '../../lib/traceConfig';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
+import type { CNNProbeData } from '../../lib/traceStore';
 
 interface CNNVisualizerProps {
   hyperparams: Hyperparameters;
@@ -16,6 +18,7 @@ interface CNNVisualizerProps {
   isPlaying?: boolean;
   layerStats?: TraceLayerStat[];
   latestMetrics?: { accuracy?: number; valAccuracy?: number };
+  probeData?: CNNProbeData | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -27,6 +30,7 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
   isPlaying = false,
   layerStats,
   latestMetrics,
+  probeData,
   onAskTutor,
 }) => {
   const datasetKey = useMemo(() => {
@@ -74,7 +78,14 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
     return l;
   }, [convLayersCount, poolingType, classLabels]);
 
-  // Derive activation values based on current step, mode, recorded weights, and selected sample
+  const activeProbeEpoch = useMemo(() => {
+    if (mode !== 'Train' || !probeData || probeData.epochs.length === 0) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    const idx = Math.max(0, Math.min(probeData.epochs.length - 1, ep));
+    return probeData.epochs[idx];
+  }, [mode, probeData, step]);
+
+  // Derive activation values based on recorded Kaggle probe, recorded weights, and selected sample
   const getActivation = (layerIdx: number, nodeIdx: number) => {
     let act: number;
     const layer = layers[layerIdx];
@@ -90,6 +101,10 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
         : undefined;
 
     if (layerIdx === layers.length - 1) {
+      if (activeProbeEpoch && activeProbeEpoch.probs.length > 0) {
+        const probVal = activeProbeEpoch.probs[nodeIdx] ?? activeProbeEpoch.probs[nodeIdx % activeProbeEpoch.probs.length];
+        return Number.isFinite(probVal) ? Math.max(0, Math.min(1, probVal)) : 0;
+      }
       // Output layer: reflect selected sample & recorded validation/train confidence
       const sampleClassMap: Record<string, number> = {
         mnist_0: 0,
@@ -126,6 +141,11 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
         act = isTargetClass ? 0.92 : (nodeIdx === (currentClassIdx + 1) % classLabels.length ? 0.05 : 0.03);
       }
     } else if (mode === 'Train') {
+      if (activeProbeEpoch && activeProbeEpoch.layerMeanActs.length > 0) {
+        const meanAct = activeProbeEpoch.layerMeanActs[Math.min(activeProbeEpoch.layerMeanActs.length - 1, Math.max(0, layerIdx - 1))];
+        if (!Number.isFinite(meanAct) || Math.abs(meanAct) >= 1e6) return Infinity;
+        return Math.max(0.05, Math.min(0.98, Math.tanh(Math.abs(meanAct) * 1.4)));
+      }
       if (stat) {
         const weightStrength = Math.min(0.85, 0.22 + stat.std * 0.8 + stat.norm * 0.03);
         const pulse = Math.sin((step * 0.35) + layerIdx + nodeIdx * 0.7) * 0.5 + 0.5;
@@ -139,10 +159,10 @@ export const CNNVisualizer: React.FC<CNNVisualizerProps> = ({
       act = Math.max(0.1, Math.exp(-Math.pow(distance, 2) / 30));
     }
 
-    if (mode === 'Train' && hyperparams.failureMode === 'Exploding Gradients') {
+    if (!activeProbeEpoch && mode === 'Train' && hyperparams.failureMode === 'Exploding Gradients') {
       if (step > 15) return Infinity;
       act = act * Math.pow(1.5, step / 5);
-    } else if (mode === 'Train' && hyperparams.failureMode === 'Vanishing Gradients') {
+    } else if (!activeProbeEpoch && mode === 'Train' && hyperparams.failureMode === 'Vanishing Gradients') {
       act = act * Math.pow(0.5, step / 10);
     }
 

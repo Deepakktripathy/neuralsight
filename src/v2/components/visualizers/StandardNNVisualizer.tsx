@@ -5,6 +5,8 @@ import { LayerTooltip } from '../LayerTooltip';
 import { getArchitectureTooltip } from '../../utils/tooltips';
 import { X, Minimize2, Maximize2, MessageSquare } from 'lucide-react';
 import type { TraceLayerStat } from '../../lib/traceConfig';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
+import type { MLPProbeData } from '../../lib/traceStore';
 
 interface StandardNNVisualizerProps {
   hyperparams: Hyperparameters;
@@ -13,6 +15,7 @@ interface StandardNNVisualizerProps {
   useCase: UseCase;
   dataSource: DataSource;
   layerStats?: TraceLayerStat[];
+  probeData?: MLPProbeData | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -23,6 +26,7 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({
   useCase,
   dataSource,
   layerStats,
+  probeData,
   onAskTutor,
 }) => {
   const [inspectedNode, setInspectedNode] = useState<{lIdx: number, nIdx: number, act: number, bias: number} | null>(null);
@@ -63,6 +67,21 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({
     return { x, y, isClassA };
   }), []);
 
+  const activeProbeEpoch = useMemo(() => {
+    if (mode !== 'Train' || !probeData || probeData.epochs.length === 0) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    let best = probeData.epochs[0];
+    let bestDist = Math.abs(best.epoch - ep);
+    for (const candidate of probeData.epochs) {
+      const dist = Math.abs(candidate.epoch - ep);
+      if (dist < bestDist) {
+        best = candidate;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }, [mode, probeData, step]);
+
   const layerActivations = useMemo(() => {
     return layers.map((layer, lIdx) => {
       const stat = lIdx > 0 && layerStats && layerStats.length > 0
@@ -70,10 +89,23 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({
             ? layerStats[layerStats.length - 1]
             : layerStats[Math.min(layerStats.length - 1, lIdx - 1)])
         : undefined;
+      const recordedLayer =
+        activeProbeEpoch && lIdx > 0 && activeProbeEpoch.sampleActivations.length > 0
+          ? activeProbeEpoch.sampleActivations[
+              lIdx === layers.length - 1
+                ? activeProbeEpoch.sampleActivations.length - 1
+                : Math.min(activeProbeEpoch.sampleActivations.length - 1, lIdx - 1)
+            ]
+          : null;
 
       return Array.from({ length: layer.size }, (_, nIdx) => {
         let act = 0;
         if (mode === 'Train') {
+          if (recordedLayer && recordedLayer.length > 0) {
+            const rawVal = recordedLayer[nIdx % recordedLayer.length];
+            if (!Number.isFinite(rawVal) || Math.abs(rawVal) >= 1e6) return Infinity;
+            return Math.max(0.05, Math.min(0.98, Math.abs(rawVal)));
+          }
           if (stat) {
             const normGain = Math.min(0.65, 0.2 + stat.std * 0.6 + stat.norm * 0.04);
             const nodePhase = Math.sin((step * 0.25) + lIdx * 1.7 + nIdx * 1.1) * 0.5 + 0.5;
@@ -88,18 +120,18 @@ export const StandardNNVisualizer: React.FC<StandardNNVisualizerProps> = ({
           act = Math.max(0.1, Math.exp(-Math.pow(distance, 2) / 30));
         }
 
-        // Apply Failure Modes
-        if (hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train') {
+        // Apply Failure Modes only when no recorded probe layer is driving real activations
+        if (!recordedLayer && hyperparams.failureMode === 'Exploding Gradients' && mode === 'Train') {
           if (step > 15) return Infinity;
           act = act * Math.pow(1.5, step / 5);
-        } else if (hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train') {
+        } else if (!recordedLayer && hyperparams.failureMode === 'Vanishing Gradients' && mode === 'Train') {
           act = act * Math.pow(0.5, step / 10);
         }
 
         return act;
       });
     });
-  }, [layers, step, mode, hyperparams.failureMode, layerStats]);
+  }, [layers, step, mode, hyperparams.failureMode, layerStats, activeProbeEpoch]);
 
   const getNodeCenterY = (layerSize: number, nodeIdx: number) => {
     const halfTotalHeight = layerSize * 24 - 8;

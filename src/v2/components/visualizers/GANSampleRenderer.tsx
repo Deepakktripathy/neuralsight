@@ -12,6 +12,7 @@ interface GANSampleRendererProps {
   showPixelInspector?: boolean;
   label?: string;
   className?: string;
+  recordedSample?: number[][] | number[][][];
 }
 
 // Pseudo-random helper seeded by integers
@@ -241,7 +242,8 @@ export const GANSampleRenderer: React.FC<GANSampleRendererProps> = ({
   size = 'md',
   showPixelInspector = true,
   label,
-  className = ''
+  className = '',
+  recordedSample
 }) => {
   const [hoveredPixel, setHoveredPixel] = useState<{ x: number; y: number; val: string } | null>(null);
 
@@ -256,10 +258,47 @@ export const GANSampleRenderer: React.FC<GANSampleRendererProps> = ({
     ? 0 
     : (latentVector.slice(0, 4).reduce((a, b) => a + b, 0) || 0);
 
-  // Generate 12x12 matrix
+  const hasRecordedSample =
+    Array.isArray(recordedSample) &&
+    recordedSample.length > 0 &&
+    Array.isArray(recordedSample[0]) &&
+    recordedSample[0].length > 0;
+  const isRecordedGrayscale =
+    hasRecordedSample && !Array.isArray(recordedSample![0][0]);
+  const showGrayscaleVal = hasRecordedSample ? isRecordedGrayscale : isMNIST;
+
+  // Generate pixel matrix (recorded probe sample when available, otherwise 12x12 procedural)
   let pixelGrid: { r: number; g: number; b: number; normVal: number }[][] = [];
 
-  if (isMNIST) {
+  if (hasRecordedSample && recordedSample) {
+    const clamp01 = (v: number) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+    const source = recordedSample as unknown as (number | number[])[][];
+    const dim = source.length;
+    pixelGrid = Array.from({ length: dim }, (_, y) =>
+      Array.from({ length: dim }, (_, x) => {
+        const px = source[y]?.[x];
+        if (Array.isArray(px)) {
+          const r = clamp01(px[0] ?? 0);
+          const g = clamp01(px[1] ?? r);
+          const b = clamp01(px[2] ?? r);
+          return {
+            r: Math.round(r * 255),
+            g: Math.round(g * 255),
+            b: Math.round(b * 255),
+            normVal: Number((((r + g + b) / 3) * 2 - 1).toFixed(2))
+          };
+        }
+        const v = clamp01(typeof px === 'number' ? px : 0);
+        const byteVal = Math.round(v * 255);
+        return {
+          r: byteVal,
+          g: byteVal,
+          b: byteVal,
+          normVal: Number((v * 2 - 1).toFixed(2))
+        };
+      })
+    );
+  } else if (isMNIST) {
     const digitKeys = ['8', '3', '0', '7'];
     const selectedDigit = isReal 
       ? digitKeys[seedOffset % digitKeys.length] 
@@ -304,6 +343,8 @@ export const GANSampleRenderer: React.FC<GANSampleRendererProps> = ({
     );
   }
 
+  const pixelDim = pixelGrid.length || 12;
+
   // Dimension scaling
   const dimClass = {
     sm: 'w-16 h-16',
@@ -333,7 +374,11 @@ export const GANSampleRenderer: React.FC<GANSampleRendererProps> = ({
       <div className={`relative p-1.5 bg-slate-950 rounded-xl border ${borderClass} overflow-hidden group`}>
         {/* Pixel Canvas Grid */}
         <div
-          className={`grid grid-cols-12 grid-rows-12 gap-[1px] ${dimClass} cursor-crosshair`}
+          className={`grid gap-[1px] ${dimClass} cursor-crosshair`}
+          style={{
+            gridTemplateColumns: `repeat(${pixelDim}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${pixelDim}, minmax(0, 1fr))`,
+          }}
           onMouseLeave={() => setHoveredPixel(null)}
         >
           {pixelGrid.map((row, y) =>
@@ -346,7 +391,7 @@ export const GANSampleRenderer: React.FC<GANSampleRendererProps> = ({
                   setHoveredPixel({
                     x,
                     y,
-                    val: isMNIST ? `Value: ${pixel.normVal}` : `RGB(${pixel.r},${pixel.g},${pixel.b})`
+                    val: showGrayscaleVal ? `Value: ${pixel.normVal}` : `RGB(${pixel.r},${pixel.g},${pixel.b})`
                   })
                 }
               />

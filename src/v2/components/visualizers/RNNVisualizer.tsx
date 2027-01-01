@@ -5,6 +5,8 @@ import { RNNUnrolledSequence } from './RNNUnrolledSequence';
 import { RNNFoldedCell } from './RNNFoldedCell';
 import { RNNCellMathModal } from './RNNCellMathModal';
 import type { TraceLayerStat } from '../../lib/traceConfig';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
+import type { RNNProbeData } from '../../lib/traceStore';
 import { RNNComparisonModal } from './RNNComparisonModal';
 import { LayerStatsStrip } from './LayerStatsStrip';
 import { RefreshCw, AlignLeft, ArrowRightLeft, MessageSquare } from 'lucide-react';
@@ -15,6 +17,7 @@ interface RNNVisualizerProps {
   mode: Mode;
   dataSource: DataSource;
   layerStats?: TraceLayerStat[];
+  probeData?: RNNProbeData | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -26,6 +29,7 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
   mode, 
   dataSource,
   layerStats,
+  probeData,
   onAskTutor,
 }) => {
   const [viewMode, setViewMode] = useState<RNNViewMode>('unrolled');
@@ -57,11 +61,21 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
     return baseTokens;
   }, [baseTokens, isGeneratingCycle, activePrompt]);
 
-  // Constrain sequence length to selected unroll steps
+  const activeProbeEpoch = useMemo(() => {
+    if (mode !== 'Train' || !probeData || probeData.epochs.length === 0) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    const idx = Math.max(0, Math.min(probeData.epochs.length - 1, ep));
+    return probeData.epochs[idx];
+  }, [mode, probeData, step]);
+
+  // Constrain sequence length to selected unroll steps (or recorded probe tokens)
   const maxSteps = hyperparams.rnnUnrollSteps || 5;
   const tokens = useMemo(() => {
+    if (mode === 'Train' && probeData && probeData.tokens.length > 0) {
+      return probeData.tokens.slice(0, Math.max(1, Math.min(probeData.tokens.length, maxSteps)));
+    }
     return targetTokens.slice(0, maxSteps);
-  }, [targetTokens, maxSteps]);
+  }, [targetTokens, maxSteps, mode, probeData]);
 
   const numTokens = tokens.length;
   
@@ -92,16 +106,27 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
     ];
   };
 
-  // Signal strength degradation across distance
+  // Signal strength from real recorded |dL/dh_t| when available
   const getSignalStrength = (i: number) => {
+    if (activeProbeEpoch && activeProbeEpoch.gradNormByStep.length > 0) {
+      const grads = activeProbeEpoch.gradNormByStep;
+      const g = grads[Math.min(grads.length - 1, i)] ?? 0;
+      const maxG = Math.max(1e-6, ...grads);
+      return Math.max(0.02, Math.min(1, g / maxG));
+    }
     const distance = Math.max(0, currentTokenIdx - i);
     if (isVanishing) return Math.pow(0.25, distance);
     if (isExploding) return Math.min(50, Math.pow(1.8, distance));
     return Math.pow(0.88, distance);
   };
 
-  // Recurrent hidden state calculation for step i
+  // Recurrent hidden state from real Kaggle probe when available
   const getHiddenVectorForStep = (i: number): number[] => {
+    if (activeProbeEpoch && activeProbeEpoch.hiddenStates.length > 0) {
+      const states = activeProbeEpoch.hiddenStates;
+      const vec = states[Math.min(states.length - 1, i)];
+      if (vec && vec.length >= 4) return vec.slice(0, 4);
+    }
     if (isExploding && i === currentTokenIdx) {
       return [999.9, 999.9, 999.9, 999.9];
     }
@@ -125,9 +150,14 @@ export const RNNVisualizer: React.FC<RNNVisualizerProps> = ({
   const prevHidden = currentTokenIdx > 0 ? getHiddenVectorForStep(currentTokenIdx - 1) : [0.0, 0.0, 0.0, 0.0];
   const inputVector = getInputVectorForStep(currentTokenIdx);
 
-  const currentPrediction = currentTokenIdx < tokens.length - 1 
-    ? tokens[currentTokenIdx + 1] 
-    : (isGeneratingCycle && activePrompt ? activePrompt.next : 'EOS');
+  const currentPrediction =
+    activeProbeEpoch && activeProbeEpoch.prediction !== undefined
+      ? String(activeProbeEpoch.prediction)
+      : currentTokenIdx < tokens.length - 1
+      ? tokens[currentTokenIdx + 1]
+      : isGeneratingCycle && activePrompt
+      ? activePrompt.next
+      : 'EOS';
 
   return (
     <div className="w-full min-h-full flex flex-col items-center justify-start p-4 sm:p-6 relative bg-slate-950 gap-6">

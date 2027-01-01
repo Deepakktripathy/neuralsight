@@ -1,21 +1,35 @@
 import React, { useMemo } from 'react';
+import type { DQNProbeStep } from '../../../lib/traceStore';
 
 interface DQNMarketTradingProps {
   step: number;
   selectedAction: string;
   isPoorExploration?: boolean;
+  realSteps?: DQNProbeStep[] | null;
+  realStepIdx?: number;
 }
 
 export const DQNMarketTrading: React.FC<DQNMarketTradingProps> = ({
   step,
   selectedAction,
+  realSteps,
+  realStepIdx = 0,
 }) => {
-  // Generate deterministic synthetic market price series
+  // Generate deterministic synthetic market price series when no recorded probe is available
   const windowSize = 20;
   const currentTick = step;
+  const hasReal = Boolean(realSteps && realSteps.length > 0 && realSteps[0].price !== undefined);
 
-  const prices = useMemo(() => {
-    const arr: { tick: number; price: number; ma: number; action?: string }[] = [];
+  const visiblePrices = useMemo(() => {
+    if (hasReal && realSteps) {
+      const end = Math.min(realSteps.length - 1, Math.max(0, realStepIdx));
+      return realSteps.slice(0, end + 1).map((st, idx) => ({
+        tick: idx,
+        price: st.price ?? 145,
+        ma: st.ma ?? st.price ?? 145,
+      }));
+    }
+    const arr: { tick: number; price: number; ma: number }[] = [];
     let p = 145.0;
     for (let i = 0; i <= currentTick + 5; i++) {
       const noise = Math.sin(i * 0.4) * 3.5 + Math.cos(i * 0.15) * 6.0 + Math.sin(i * 0.8) * 1.5;
@@ -29,19 +43,21 @@ export const DQNMarketTrading: React.FC<DQNMarketTradingProps> = ({
       const avg = slice.reduce((sum, item) => sum + item.price, 0) / slice.length;
       arr[i].ma = avg;
     }
-    return arr;
-  }, [currentTick]);
+    return arr.slice(Math.max(0, currentTick - windowSize), currentTick + 1);
+  }, [hasReal, realSteps, realStepIdx, currentTick, windowSize]);
 
-  const visiblePrices = prices.slice(Math.max(0, currentTick - windowSize), currentTick + 1);
-  const currentPrice = visiblePrices[visiblePrices.length - 1]?.price ?? 145;
+  const activeReal = hasReal && realSteps ? realSteps[Math.min(realSteps.length - 1, Math.max(0, realStepIdx))] : null;
+  const currentPrice = activeReal?.price ?? visiblePrices[visiblePrices.length - 1]?.price ?? 145;
   const prevPrice = visiblePrices[visiblePrices.length - 2]?.price ?? currentPrice;
   const priceChange = currentPrice - prevPrice;
 
-  // Simple simulated portfolio
+  // Portfolio derived from recorded probe when available, otherwise simple simulation
   const portfolioCash = 10000;
-  const sharesHeld = selectedAction === 'BUY' ? 50 : selectedAction === 'HOLD' ? 25 : 0;
-  const portfolioVal = portfolioCash + sharesHeld * currentPrice;
+  const sharesHeld = activeReal?.shares ?? (selectedAction === 'BUY' ? 50 : selectedAction === 'HOLD' ? 25 : 0);
+  const portfolioVal = activeReal?.portfolio ?? (portfolioCash + sharesHeld * currentPrice);
   const pnl = (portfolioVal - 10000);
+  const rsiVal = activeReal && activeReal.s.length >= 2 ? activeReal.s[1] * 100 : 58.4;
+  const rsiLabel = rsiVal >= 70 ? 'Overbought' : rsiVal <= 30 ? 'Oversold' : 'Neutral';
 
   // SVG dimensions
   const svgWidth = 360;
@@ -155,7 +171,9 @@ export const DQNMarketTrading: React.FC<DQNMarketTradingProps> = ({
 
         <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 flex flex-col">
           <span className="text-[11px] text-slate-400">RSI Indicator</span>
-          <span className="text-amber-300 font-bold mt-0.5">58.4 (Neutral)</span>
+          <span className="text-amber-300 font-bold mt-0.5">
+            {rsiVal.toFixed(1)} ({rsiLabel})
+          </span>
         </div>
       </div>
     </div>

@@ -5,16 +5,18 @@ interface DQNCartPoleProps {
   step: number;
   selectedAction: string;
   isPoorExploration: boolean;
+  realStep?: { s: number[]; done: boolean; stepInEp: number } | null;
 }
 
 export const DQNCartPole: React.FC<DQNCartPoleProps> = ({
   step,
   selectedAction,
-  isPoorExploration
+  isPoorExploration,
+  realStep,
 }) => {
-  // Deterministic simulation dynamics for CartPole
+  // Use real Kaggle CartPole rollout step when available; deterministic fallback otherwise
   const episodeLen = isPoorExploration ? 24 : 160;
-  const epStep = step % episodeLen;
+  const epStep = realStep ? realStep.stepInEp : step % episodeLen;
 
   // Cart position: oscillates within track bounds [-2.0, 2.0]
   // If poor exploration, pole destabilizes quickly and falls after 15 steps
@@ -23,7 +25,12 @@ export const DQNCartPole: React.FC<DQNCartPoleProps> = ({
   let cartVelocity = 0;
   let angularVel = 0;
 
-  if (isPoorExploration) {
+  if (realStep && realStep.s.length >= 4) {
+    cartX = realStep.s[0];
+    cartVelocity = realStep.s[1];
+    angleDeg = (realStep.s[2] * 180) / Math.PI;
+    angularVel = realStep.s[3];
+  } else if (isPoorExploration) {
     // Falls quickly
     const collapseT = Math.min(20, epStep);
     angleDeg = Math.sin(collapseT * 0.4) * (collapseT * 1.8);

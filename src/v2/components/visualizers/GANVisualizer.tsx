@@ -4,6 +4,8 @@ import { Hyperparameters, Mode, UseCase, DataSource } from '../../types';
 import { LayerTooltip } from '../LayerTooltip';
 import { GANSampleRenderer } from './GANSampleRenderer';
 import type { MetricPoint } from '../MetricsChart';
+import type { GANProbeData } from '../../lib/traceStore';
+import { TICKS_PER_EPOCH } from '../../lib/traceConfig';
 import { Shuffle, Sliders, Eye, Grid3X3, Sparkles, Scale, MessageSquare } from 'lucide-react';
 
 interface GANVisualizerProps {
@@ -13,6 +15,7 @@ interface GANVisualizerProps {
   useCase?: UseCase;
   dataSource?: DataSource;
   latestMetrics?: MetricPoint;
+  probeData?: GANProbeData | null;
   onAskTutor?: (prompt: string) => void;
 }
 
@@ -34,8 +37,24 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
   mode,
   dataSource = 'Celebrity Faces (CelebA)',
   latestMetrics,
+  probeData,
   onAskTutor,
 }) => {
+  const isModeCollapse = mode === 'Train' && hyperparams.failureMode === 'Mode Collapse';
+
+  const activeProbeEpoch = useMemo(() => {
+    if (mode !== 'Train' || !probeData || !probeData.epochs.length) return null;
+    const ep = Math.floor(step / TICKS_PER_EPOCH);
+    let best = probeData.epochs[0];
+    for (const candidate of probeData.epochs) {
+      if (candidate.epoch <= ep) {
+        best = candidate;
+      } else {
+        break;
+      }
+    }
+    return best;
+  }, [mode, probeData, step]);
 
   // Interactive state for Latent Walk & View Mode
   const [interactiveLatent, setInteractiveLatent] = useState<number[]>([0.2, -0.5, 0.8, -0.1, 0.4, -0.3, 0.6, -0.7]);
@@ -68,10 +87,40 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
     setInteractiveLatent(Array.from({ length: 8 }).map(() => Number((Math.random() * 2 - 1).toFixed(2))));
   };
 
-  // Adversarial game dynamics derived from recorded trace metrics
+  // Adversarial game dynamics derived from recorded probe / trace metrics
   const gameStats = useMemo(() => {
+    const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+
+    if (mode === 'Train' && activeProbeEpoch) {
+      const probReal = clamp01(
+        Number.isFinite(activeProbeEpoch.dRealAcc) ? activeProbeEpoch.dRealAcc : 0.5
+      );
+      const validScores = Array.isArray(activeProbeEpoch.dScores)
+        ? activeProbeEpoch.dScores.filter((s) => Number.isFinite(s))
+        : [];
+      const probFake = clamp01(
+        validScores.length > 0
+          ? validScores.reduce((a, b) => a + b, 0) / validScores.length
+          : Number.isFinite(activeProbeEpoch.dFakeAcc)
+          ? activeProbeEpoch.dFakeAcc
+          : 0.5
+      );
+      const lossG = Number.isFinite(activeProbeEpoch.gLoss) ? activeProbeEpoch.gLoss : 0.693;
+      const lossD = Number.isFinite(activeProbeEpoch.dLoss) ? activeProbeEpoch.dLoss : 0.693;
+      const equilibriumBalance = Math.max(5, Math.min(95, Math.round(50 + (probReal - probFake) * 50)));
+
+      return {
+        probReal,
+        probFake,
+        lossG,
+        lossD,
+        equilibriumBalance,
+        diversityScore: Math.round(25 + Math.abs(probReal - probFake) * 70),
+        gradientGNorm: Number(Math.min(1, Math.abs(lossG) / 4 + Math.abs(probReal - probFake) * 0.5).toFixed(3)),
+      };
+    }
+
     if (mode === 'Train' && latestMetrics) {
-      const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
       const probFake = clamp01(
         typeof latestMetrics.accuracy === 'number' && Number.isFinite(latestMetrics.accuracy)
           ? latestMetrics.accuracy
@@ -109,7 +158,7 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
       diversityScore: 85,
       gradientGNorm: 0.25,
     };
-  }, [mode, latestMetrics]);
+  }, [mode, activeProbeEpoch, latestMetrics]);
 
   // Which training phase is happening at this step (4-phase cycle)
   const trainingCyclePhase = step % 2 === 0 ? 'D_STEP' : 'G_STEP';
@@ -312,9 +361,29 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
               </div>
             </div>
 
-            {/* Generated Fake Sample Output (4 cols) */}
+            {/* Generated Fake Sample Output (4 cols) — automatically expands to 4 seeds on Mode Collapse */}
             <div id="tour-gan-output" className="sm:col-span-4 flex flex-col items-center sm:pl-3 w-full">
-              {viewMode !== 'batch' ? (
+              {isModeCollapse && viewMode === 'single' ? (
+                <div className="flex flex-col items-center gap-1.5">
+                  <span className="text-[11px] font-mono text-rose-400 font-semibold">4 Seeds · Collapsed</span>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950/70 rounded-xl border border-rose-500/40">
+                    {[0, 1, 2, 3].map((seed) => (
+                      <GANSampleRenderer
+                        key={seed}
+                        dataSource={dataSource}
+                        step={step}
+                        failureMode={hyperparams.failureMode}
+                        latentVector={latentVector}
+                        seedOffset={seed}
+                        isReal={false}
+                        size="sm"
+                        showPixelInspector={false}
+                        recordedSample={mode === 'Train' ? activeProbeEpoch?.samples?.[seed] : undefined}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : viewMode !== 'batch' ? (
                 <GANSampleRenderer
                   dataSource={dataSource}
                   step={step}
@@ -324,6 +393,7 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
                   isReal={false}
                   size="md"
                   label="Generated Fake G(z)"
+                  recordedSample={viewMode === 'single' && mode === 'Train' ? activeProbeEpoch?.samples?.[0] : undefined}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-1">
@@ -340,6 +410,7 @@ export const GANVisualizer: React.FC<GANVisualizerProps> = ({
                         isReal={false}
                         size="sm"
                         showPixelInspector={false}
+                        recordedSample={mode === 'Train' ? activeProbeEpoch?.samples?.[seed] : undefined}
                       />
                     ))}
                   </div>
